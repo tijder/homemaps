@@ -62,7 +62,7 @@ dependencies {
     implementation("androidx.car.app:app-projected:1.7.0")
     // The map on the car's screen: the same SDK and version as maplibre_gl
     // brings for the phone (its android/build.gradle), so there is one copy.
-    implementation("org.maplibre.gl:android-sdk-opengl:13.5.0")
+    implementation("org.maplibre.gl:android-sdk-opengl:13.7.1")
     // The generated car contract (CarApi.g.kt) talks to Dart with coroutines.
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
 }

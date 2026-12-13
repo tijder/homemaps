@@ -150,7 +150,7 @@ valhalla:
   enabled: true
   image:
     repository: ghcr.io/valhalla/valhalla
-    tag: 3.9.1
+    tag: 3.9.3
     pullPolicy: IfNotPresent
   size: 20Gi
   threads: 2

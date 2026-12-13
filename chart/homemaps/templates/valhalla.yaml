@@ -69,7 +69,7 @@ spec:
         # On a fresh install there is no tileset yet; waiting is neater than a
         # CrashLoopBackOff.
         - name: wait
-          image: docker.io/library/alpine:3.24
+          image: docker.io/library/alpine:3.25
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -209,7 +209,7 @@ spec:
             # at which it sees half a tileset. The importer's match cache expires
             # by itself: it is tied to the tileset.
             - name: swap
-              image: docker.io/alpine/kubectl:1.37.2
+              image: docker.io/alpine/kubectl:1.37.4
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:

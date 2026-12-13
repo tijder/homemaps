@@ -79,7 +79,7 @@ spec:
         # Puts the styles and fonts on the volume once (the image only bundles
         # `basic-preview`) and then waits until there is an mbtiles.
         - name: bootstrap
-          image: docker.io/library/alpine:3.24
+          image: docker.io/library/alpine:3.25
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "/script/bootstrap.sh"]
           env:
@@ -174,7 +174,7 @@ spec:
           securityContext: {{- include "homemaps.podSecurity" (dict "root" .) | nindent 12 }}
           initContainers:
             - name: prepare
-              image: docker.io/library/alpine:3.24
+              image: docker.io/library/alpine:3.25
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c", "mkdir -p /data/tiles"]
               securityContext: {{- include "homemaps.containerSecurity" . | nindent 16 }}
@@ -257,7 +257,7 @@ spec:
             # afterwards. `delete pod` and not `rollout restart`: the latter puts an
             # annotation on the Deployment, and that is drift.
             - name: swap
-              image: docker.io/alpine/kubectl:1.37.2
+              image: docker.io/alpine/kubectl:1.37.4
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:

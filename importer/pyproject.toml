@@ -8,7 +8,7 @@ dependencies = []
 [project.optional-dependencies]
 # ruff pinned: a new version formats differently, and `ruff format --check`
 # in CI would turn main red without a change here. Renovate bumps it.
-dev = ["pytest>=8", "ruff==0.17.5"]
+dev = ["pytest>=8", "ruff==0.17.7"]
 
 [project.scripts]
 homemaps-traffic = "homemaps_traffic.main:main"

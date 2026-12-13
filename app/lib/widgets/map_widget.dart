@@ -980,12 +980,12 @@ class _MapWidgetState extends State<MapWidget> {
     }
     if (layer == 'enforcement') {
       final info = _enforcementInfo[id];
-      if (info != null) widget.onTrafficTapped?.call(_logical(screen), info);
+      if (info != null) widget.onTrafficTapped?.call(screen, info);
       return;
     }
     if (layer.startsWith('traffic-')) {
       final info = _trafficInfo[id];
-      if (info != null) widget.onTrafficTapped?.call(_logical(screen), info);
+      if (info != null) widget.onTrafficTapped?.call(screen, info);
       return;
     }
     if (!_layers.contains(layer)) return;
@@ -993,18 +993,6 @@ class _MapWidgetState extends State<MapWidget> {
     if (index != null && index < widget.routes.length) {
       widget.onRouteChosen(index);
     }
-  }
-
-  /// The plugin gives screen points in physical pixels on Android
-  /// (Projection.toScreenLocation), in CSS pixels on the web. Flutter works in
-  /// logical pixels: without this conversion the point menu ended up far out
-  /// of view on a screen with density 3, pushed to the bottom right.
-  Point<double> _logical(Point<double> screen) {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
-      return screen;
-    }
-    final density = MediaQuery.devicePixelRatioOf(context);
-    return Point(screen.x / density, screen.y / density);
   }
 
   @override
@@ -1032,7 +1020,6 @@ class _MapWidgetState extends State<MapWidget> {
       widget.onController?.call(controller);
     },
     onStyleLoadedCallback: _styleLoaded,
-    onMapLongClick: (screen, point) =>
-        widget.onLongPress(_logical(screen), point),
+    onMapLongClick: (screen, point) => widget.onLongPress(screen, point),
   );
 }

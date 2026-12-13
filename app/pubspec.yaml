@@ -21,7 +21,7 @@ version: 2.4.1+164
 environment:
   sdk: ^3.13.4
   # Pinned exactly so subosito/flutter-action can read it with flutter-version-file.
-  flutter: 3.50.0
+  flutter: 3.50.3
 
 # Dependencies specify other packages that your package needs in order to work.
 # To automatically upgrade your package dependencies to the latest versions
@@ -36,7 +36,7 @@ dependencies:
   # The following adds the Cupertino Icons font to your application.
   # Use with the CupertinoIcons class for iOS style icons.
   cupertino_icons: ^2.0.0
-  maplibre_gl: ^0.27.1
+  maplibre_gl: ^0.28.1
   flutter_riverpod: ^3.4.3
   dio: ^5.11.1
   auto_route: ^11.1.0
@@ -74,7 +74,7 @@ dev_dependencies:
   auto_route_generator: ^10.6.0
   build_runner: ^2.16.1
   flutter_launcher_icons: ^0.14.4
-  pigeon: ^29.1.0
+  pigeon: ^30.0.4
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec

@@ -1,7 +1,7 @@
 # The documentation site: Docusaurus, built once, served by nginx. Built only
 # by release.yml, with the App Store screenshots copied into
 # static/img/screenshots/ first and VERSION set to the release.
-FROM node:22.23.3-alpine AS build
+FROM node:26.15.0-alpine AS build
 WORKDIR /site
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
@@ -11,7 +11,7 @@ ARG VERSION=""
 ENV VERSION=$VERSION
 RUN npm run build
 
-FROM docker.io/nginx/nginx-unprivileged:1.31.9-alpine
+FROM docker.io/nginx/nginx-unprivileged:1.31.11-alpine
 # The base image is only rebuilt now and then; see docker/web/Dockerfile for
 # why its Alpine packages are upgraded here. apk needs root for that only.
 USER root
