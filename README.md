@@ -10,7 +10,7 @@ cluster, and nothing goes out while it's in use.
 | `importer/` | Python sidecar that writes live speeds and closures from NDW into Valhalla's `traffic.tar` ([README](importer/README.md)) |
 | `docker/web/` | nginx image around the web build; proxies `/valhalla`, `/geocode`, `/tiles` and `/traffic` |
 | `ci/` | kind test bed (`up.sh`) with Andorra and a fake NDW feed |
-| `website/` | Docusaurus site (landing page, user and admin docs, English and Dutch); image `homemaps-website`, built on a release with that release's screenshots, optional `website` component in the chart |
+| `website/` | Docusaurus site (landing page, user and admin docs, English and Dutch); image `homemaps-website`, built on a release with that release's screenshots (and on every push to main as `:main`, without them), optional `website` component in the chart |
 
 ## Installing
 
@@ -56,8 +56,15 @@ fake GPS and stops. Screenshots go to `ci/e2e/output/`.
 The app icon is code: `python3 app/tool/make_icon.py` draws it, then
 `dart run flutter_launcher_icons` turns it into the Android, iOS and web icons.
 
-After a change to routes or translations: `flutter gen-l10n` and
-`dart run build_runner build`; the result is checked in and CI verifies it.
+Generated code (translations, routes, the car contract) is checked in and CI
+fails on any difference. After a change to one of them, in `app/`:
+
+```bash
+flutter gen-l10n
+dart run build_runner build --delete-conflicting-outputs
+dart run pigeon --input pigeons/car.dart
+dart format lib test
+```
 
 ## iOS
 
@@ -146,10 +153,9 @@ an iOS 18 simulator: the 26.4+ simulator crashes on `CPMapTemplate`.
 - Android Auto and CarPlay have been built and unit-tested (the bridge), but not
   yet driven on a head unit or in the CarPlay Simulator; CarPlay waits for the
   entitlement.
-- **The APK has only been built, not run on a device.** Releases are
-  signed with one fixed key (secrets `ANDROID_KEYSTORE` and
-  `ANDROID_KEYSTORE_WACHTWOORD`); if you lose it, a new version can no longer
-  be installed over an old one.
+- **The Android signing key**: releases are signed with one fixed key (secrets
+  `ANDROID_KEYSTORE` and `ANDROID_KEYSTORE_WACHTWOORD`); if you lose it, a new
+  version can no longer be installed over an old one.
 - **The iOS app** has only been built in CI: background location, voice with
   the screen off and the map gestures still need to be checked on an iPhone.
 - **Navigation on Android** hasn't been driven on a device: voice, foreground service

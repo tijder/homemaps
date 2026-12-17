@@ -38,6 +38,12 @@ With an ingress controller instead of the Gateway API:
   --set 'networkPolicy.ingressNamespaces={ingress-nginx}'
 ```
 
+The last line is the namespace of your ingress controller, and it is not
+optional: the default of `networkPolicy.ingressNamespaces` is Envoy Gateway's
+namespace, and the chart refuses to render an install with only an Ingress
+while it is still that (the NetworkPolicy would keep the controller away from
+the web pod).
+
 The chart's NOTES then give you two commands. On a fresh install there is no
 map and no routing graph yet; the pods wait for them. Start the two build jobs
 once by hand:

@@ -51,6 +51,12 @@ Elk van `web`, `tiles`, `valhalla`, `photon` en de `website` kan uit met
 ergers. Elke image heeft `repository`, `tag` (leeg = de appVersion van de
 chart) en `pullPolicy`.
 
+De kleine images ernaast (init-containers, de laatste stappen van de
+bouwtaken, `helm test`) staan onder `helperImages` (`alpine`, `python`,
+`kubectl`, `curl`), elk met `repository` en `tag`: wijs ze daar naar een
+mirror of een eigen registry, samen met `imagePullSecrets`, die elke pod van
+de chart krijgt.
+
 ## Web-app
 
 `web.config` is de runtime-configuratie van de web-app, geserveerd als
@@ -72,6 +78,10 @@ chart) en `pullPolicy`.
 `tiles.planetiler.schedule` (`0 2 5 * *`) en `valhalla.build.schedule`
 (`0 3 6 * *`), beide `Europe/Amsterdam`. De Valhalla-bouw draait een dag na de
 tegels, zodat beide hetzelfde verse OSM-extract gebruiken.
+
+Een bouw wordt gestopt na `tiles.planetiler.activeDeadlineSeconds` en
+`valhalla.build.activeDeadlineSeconds` (elk zes uur, beide pogingen samen).
+Dat is ruim genoeg voor een land; verhoog het voor een continent.
 
 ## Resources
 
@@ -103,9 +113,17 @@ web:
 voegen een ServiceMonitor en alerts toe voor de verkeersimporter (de enige
 component met metrics); `networkPolicy.monitoringNamespace` laat Prometheus binnen.
 
+De PrometheusRule let ook op de twee bouwtaken: `HomemapsBuildFailed` als een
+bouw van de tegels of van Valhalla mislukt, en `HomemapsBuildOverdue` als er
+een `monitoring.prometheusRule.buildMaxAgeSeconds` lang niet is geslaagd
+(standaard 40 dagen; de bouwtaken draaien maandelijks). Deze twee hebben
+kube-state-metrics nodig.
+
 ## Photon
 
 `photon.heap` is de JVM-heap; houd die ruim onder de geheugenlimiet, OpenSearch
 wil daarbuiten nog eens zoveel ruimte. `photon.ipFamilies: [IPv4]` staat er
 omdat Photon alleen IPv4 bindt; op een IPv6-first cluster moet de Service dat
-expliciet zeggen.
+expliciet zeggen. `photon.startupSeconds` (een uur) is hoe lang Photon krijgt
+om op te komen voordat hij wordt herstart; de eerste start downloadt de index
+en pakt die uit, dus verhoog het voor een grote.

@@ -38,6 +38,12 @@ Met een ingress controller in plaats van de Gateway API:
   --set 'networkPolicy.ingressNamespaces={ingress-nginx}'
 ```
 
+De laatste regel is de namespace van je ingress controller, en die is niet
+optioneel: de standaard van `networkPolicy.ingressNamespaces` is de namespace
+van Envoy Gateway, en de chart weigert een installatie met alleen een Ingress
+te renderen zolang dat nog zo is (de NetworkPolicy zou de controller bij de
+web-pod weghouden).
+
 De NOTES van de chart geven je dan twee commando's. Op een verse installatie
 is er nog geen kaart en geen routegraaf; de pods wachten erop. Start de twee
 bouwtaken één keer met de hand:

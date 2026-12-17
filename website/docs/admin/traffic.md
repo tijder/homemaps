@@ -54,12 +54,17 @@ valhalla:
 NDW renames a feed now and then, and is sometimes down. The importer goes on
 with what it has:
 
-- Without the travel times a cycle fails. The traffic of the last good cycle
-  stays for three cycles (at least 15 minutes) and is then cleared, in
-  Valhalla and on the map: Valhalla has no expiry of its own, and an old jam
-  would otherwise stay in every route.
+- Without the travel times the speeds of the last good fetch stay for three
+  cycles (at least 15 minutes) and are then cleared, in Valhalla and on the
+  map: Valhalla has no expiry of its own, and an old jam would otherwise stay
+  in every route. The closures, the incidents and the rest of the map layer
+  go on. A file that does arrive but was published longer ago than that
+  counts as not arrived.
 - Without the closures feed the closures of the last good fetch stay for the
-  same time.
+  same time; the speeds are written either way.
+- A cycle that breaks off on something else (a full disk, a bug) leaves what
+  the last good cycle wrote for the same time; after that all traffic is
+  cleared.
 - Every other feed only costs its own part of the map. Turn one off with its
   value above when it stays broken.
 
@@ -82,10 +87,18 @@ NDW's open data under NDW's terms
 The importer exposes Prometheus metrics on port 9100 (cycle time, matched
 segments, closures, and per feed when it last arrived and how often it
 failed); `monitoring.serviceMonitor.enabled` scrapes them.
-`monitoring.prometheusRule.enabled` alerts when no cycle has finished for
-half an hour (`maxAgeSeconds`) and when a single feed has not arrived for
-three hours (`feedMaxAgeSeconds`). The latter is the only sign of a feed NDW
-renamed, because the importer runs on without it.
+`monitoring.prometheusRule.enabled` adds the alerts:
+
+- `HomemapsTrafficStale` when no cycle has finished for half an hour
+  (`monitoring.prometheusRule.maxAgeSeconds`), and
+  `HomemapsTrafficTravelTimesStale` when the travel times have not arrived for
+  that long: the cycles go on without them, but the routes then have no live
+  speeds.
+- `HomemapsTrafficFeedStale` when one of the other feeds has not arrived for
+  three hours (`monitoring.prometheusRule.feedMaxAgeSeconds`). It is the only
+  sign of a feed NDW renamed, because the importer runs on without it.
+- `HomemapsTrafficFeedUnstamped` when a feed has come without a publication
+  time for an hour: its age can then not be checked.
 
 The sidecar has a liveness probe on `/healthz`: it restarts when its loop
 has stopped running, not when NDW is down.

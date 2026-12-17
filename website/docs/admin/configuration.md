@@ -51,6 +51,12 @@ off with `enabled: false`. A component that is off gives a 502 on its path,
 nothing worse. Every image has `repository`, `tag` (empty = the chart's
 appVersion) and `pullPolicy`.
 
+The small images beside them (init containers, the last steps of the build
+jobs, `helm test`) are under `helperImages` (`alpine`, `python`, `kubectl`,
+`curl`), each with `repository` and `tag`: point them at a mirror or a private
+registry there, together with `imagePullSecrets`, which every pod of the chart
+gets.
+
 ## Web app
 
 `web.config` is the runtime configuration of the web app, served as
@@ -73,6 +79,10 @@ own origin.
 `tiles.planetiler.schedule` (`0 2 5 * *`) and `valhalla.build.schedule`
 (`0 3 6 * *`), both `Europe/Amsterdam`. The Valhalla build runs a day after the
 tiles so both use the same fresh OSM extract.
+
+A build is stopped after `tiles.planetiler.activeDeadlineSeconds` and
+`valhalla.build.activeDeadlineSeconds` (six hours each, both attempts
+together). That is plenty for a country; raise it for a continent.
 
 ## Resources
 
@@ -104,9 +114,16 @@ web:
 add a ServiceMonitor and alerts for the traffic importer (the only component
 with metrics); `networkPolicy.monitoringNamespace` lets Prometheus in.
 
+The PrometheusRule also watches the two build jobs: `HomemapsBuildFailed` when
+a tiles or Valhalla build fails, and `HomemapsBuildOverdue` when one has not
+succeeded for `monitoring.prometheusRule.buildMaxAgeSeconds` (40 days by
+default; the builds run monthly). These two need kube-state-metrics.
+
 ## Photon
 
 `photon.heap` is the JVM heap; keep it well below the memory limit, OpenSearch
 wants as much room again outside it. `photon.ipFamilies: [IPv4]` is there
 because Photon only binds IPv4; on an IPv6-first cluster the Service must say
-so.
+so. `photon.startupSeconds` (an hour) is how long Photon gets to come up
+before it is restarted; the first start downloads and unpacks the index, so
+raise it for a large one.

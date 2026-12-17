@@ -23,7 +23,7 @@ A dependency update covers: Flutter (pinned exactly in `app/pubspec.yaml`,
 CI reads it from there) and the pub packages, the Android Gradle plugin,
 Kotlin, Gradle and the libraries in `app/android/app/build.gradle.kts`, the
 website's npm packages, the Docker base images, the images in the chart
-(`chart/homemaps/values.yaml` and `templates/`), and the GitHub Actions.
+(`chart/homemaps/values.yaml`), and the GitHub Actions.
 
 Bumping a code generator (pigeon, build_runner, ...) changes the generated
 files, if only the version in their header: run the steps above.
