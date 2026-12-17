@@ -28,6 +28,7 @@ class _Valhalla extends ValhallaService {
     bool avoidTolls = false,
     bool avoidFerries = false,
     bool alternatives = true,
+    bool withDelay = true,
     double? heading,
     DateTime? departure,
     CancelToken? cancel,

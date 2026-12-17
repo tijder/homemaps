@@ -335,7 +335,9 @@ class FamilyLocationsNotifier extends Notifier<List<FamilyLocation>> {
           if (member.userId != account.userId && member.email != account.email)
             member,
       ];
-    } on DawarichError catch (error) {
+    } on Object catch (error) {
+      // Also an answer that isn't what Dawarich sends (another version, a
+      // proxy in between): this runs on a timer, where nobody catches it.
       debugPrint('Could not fetch the family: $error');
       // The same places, as a new list: the map then draws them again, and
       // whatever has become old meanwhile turns grey.

@@ -115,6 +115,9 @@ class ValhallaService {
         'T${twoDigits(time.hour)}:${twoDigits(time.minute)}';
   }
 
+  /// [withDelay]: also ask how long each route takes without traffic, for
+  /// the delay shown when planning. Navigation doesn't show it, and en route
+  /// it would be one more request to wait for before the new route is there.
   Future<List<RouteOption>> route(
     List<LatLng> points,
     Profile profile, {
@@ -124,6 +127,7 @@ class ValhallaService {
     bool avoidTolls = false,
     bool avoidFerries = false,
     bool alternatives = true,
+    bool withDelay = true,
     double? heading,
     DateTime? departure,
     CancelToken? cancel,
@@ -149,7 +153,10 @@ class ValhallaService {
       // The delay due to current traffic; it means nothing for departing
       // later.
       final withTraffic =
-          liveTraffic && profile == Profile.car && departure == null;
+          withDelay &&
+          liveTraffic &&
+          profile == Profile.car &&
+          departure == null;
       if (!withTraffic) return routes;
       // For every route at once: how long the same way takes without traffic.
       final normal = await Future.wait([

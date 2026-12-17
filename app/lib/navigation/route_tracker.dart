@@ -111,7 +111,7 @@ class RouteTracker {
               20 +
               min(fix.accuracy, 50);
     var best = previous == null
-        ? _find(fix.point, 0, points.length - 2)
+        ? _findFirst(fix)
         : _find(
             fix.point,
             max(0, previous - 3),
@@ -176,6 +176,33 @@ class RouteTracker {
       offRoute: _tooFar >= fixesUntilOffRoute,
       arrived: rest < arrivalRadius && best.distance < 50,
     );
+  }
+
+  /// On the first fix a stretch this much further away than the nearest one
+  /// (plus the fix's uncertainty) still counts as where you are.
+  static const _firstFixSlack = 15.0;
+
+  /// Where the first fix lies: there is no previous position to tell two
+  /// passes of the route apart yet, so the earliest pass that is about as
+  /// close as the nearest one. A round trip ends where it starts, and the
+  /// nearest stretch may well be its last one -- "arrived" before you left.
+  ({int segment, double fraction, double distance, LatLng point}) _findFirst(
+    LocationFix fix,
+  ) {
+    final nearest = _find(fix.point, 0, route.points.length - 2);
+    final limit = nearest.distance + _firstFixSlack + min(fix.accuracy, 20);
+    ({int segment, double fraction, double distance, LatLng point})? first;
+    for (var i = 0; i < nearest.segment; i++) {
+      final here = _find(fix.point, i, i);
+      if (here.distance > limit) {
+        // Past the first pass: the closest point of it is the one.
+        if (first != null) return first;
+        continue;
+      }
+      if (first == null || here.distance < first.distance) first = here;
+    }
+    // Still on that pass when the nearest stretch came: one and the same.
+    return first == null || nearest.distance < first.distance ? nearest : first;
   }
 
   /// The size of a cell of [_cells] in degrees: some 330 m north-south and,

@@ -60,6 +60,9 @@ final alongRouteProvider = Provider<AlongRouteService?>((ref) {
   );
 });
 
+/// How long the map waits for the TileJSON before it opens without it.
+const mapServerTimeout = Duration(seconds: 5);
+
 /// The TileJSON of the own tileserver. An error means the server doesn't
 /// answer: the map then has nothing to draw, and the screen says so instead
 /// of showing an empty map without a word.
@@ -71,16 +74,23 @@ final mapServerProvider = FutureProvider<Map<String, dynamic>>((ref) async {
   final config = ref.watch(appConfigProvider);
   if (config == null) throw StateError('no server set');
   try {
-    final response = await ref
-        .watch(dioProvider)
-        .get<Map<String, dynamic>>(
-          '${config.tilesUrl}/data/v3.json',
-          options: Options(
-            sendTimeout: const Duration(seconds: 5),
-            receiveTimeout: const Duration(seconds: 5),
-          ),
-        );
-    return response.data ?? const {};
+    // One limit for the whole request: the general ten seconds for
+    // connecting would otherwise still apply, and a server that isn't there
+    // (off the home network) answers nothing at all.
+    final cancel = CancelToken();
+    final deadline = Timer(mapServerTimeout, cancel.cancel);
+    ref.onDispose(deadline.cancel);
+    try {
+      final response = await ref
+          .watch(dioProvider)
+          .get<Map<String, dynamic>>(
+            '${config.tilesUrl}/data/v3.json',
+            cancelToken: cancel,
+          );
+      return response.data ?? const {};
+    } finally {
+      deadline.cancel();
+    }
   } on Object {
     final again = Timer(const Duration(seconds: 15), ref.invalidateSelf);
     ref.onDispose(again.cancel);

@@ -59,8 +59,106 @@ LatLng east(LatLng p, double meter) => LatLng(
   p.longitude + meter / (111320 * cos(p.latitude * pi / 180)),
 );
 
+/// Shifted [north] and [east] meters.
+LatLng offset(LatLng p, double north, double east) => LatLng(
+  p.latitude + north / 110574,
+  p.longitude + east / (111320 * cos(p.latitude * pi / 180)),
+);
+
+/// A route along [points], with only a start and a destination.
+RouteOption routeAlong(List<LatLng> points) => RouteOption(
+  meters: 0,
+  seconds: 0,
+  points: points,
+  maneuvers: [
+    const Maneuver(
+      instruction: 'start',
+      type: 1,
+      meters: 0,
+      seconds: 0,
+      shapeIndex: 0,
+    ),
+    Maneuver(
+      instruction: 'destination',
+      type: 4,
+      meters: 0,
+      seconds: 0,
+      shapeIndex: points.length - 1,
+    ),
+  ],
+  elevations: const [],
+  elevationInterval: 30,
+  hasToll: false,
+  hasFerry: false,
+);
+
 void main() {
   final route = stroe();
+
+  group('a round trip (the end is where it starts)', () {
+    const home = LatLng(52.186, 5.7035);
+    // A shape point every 25 m, as a real route has them.
+    // Out to the north and back along the same street.
+    final sameStreet = along([
+      home,
+      offset(home, 300, 0),
+      offset(home, 300, 300),
+      offset(home, 600, 300),
+      offset(home, 600, 0),
+      offset(home, 300, 0),
+      home,
+    ], 25);
+    // Out to the north, back in from the west.
+    final otherStreet = along([
+      home,
+      offset(home, 300, 0),
+      offset(home, 300, -300),
+      offset(home, 0, -300),
+      home,
+    ], 25);
+
+    test('the first fix is the start, not the arrival', () {
+      final random = Random(1);
+      for (final points in [sameStreet, otherStreet]) {
+        for (var i = 0; i < 300; i++) {
+          final status = RouteTracker(routeAlong(points)).track(
+            fix(
+              offset(
+                home,
+                random.nextDouble() * 20 - 10,
+                random.nextDouble() * 20 - 10,
+              ),
+              speed: 0,
+            ),
+          );
+          expect(status.arrived, isFalse);
+          expect(status.along, lessThan(20));
+        }
+      }
+    });
+
+    test('driven all the way round: arrived at the end', () {
+      for (final points in [sameStreet, otherStreet]) {
+        final tracker = RouteTracker(routeAlong(points));
+        late NavStatus status;
+        var arrivedAt = -1;
+        final fixes = along(points, 10);
+        for (final (i, p) in fixes.indexed) {
+          status = tracker.track(fix(p));
+          expect(status.offRoute, isFalse);
+          if (status.arrived && arrivedAt < 0) arrivedAt = i;
+        }
+        expect(status.arrived, isTrue);
+        expect(arrivedAt, greaterThan(fixes.length - 5));
+      }
+    });
+
+    test('started halfway: the first fix is where you are', () {
+      final tracker = RouteTracker(routeAlong(otherStreet));
+      final status = tracker.track(fix(offset(home, 300, -150)));
+      expect(status.along, closeTo(450, 5));
+    });
+  });
 
   test('the maneuvers get the spoken sentences and streets', () {
     final left = route.maneuvers[1];

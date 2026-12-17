@@ -328,6 +328,13 @@ class NavigationNotifier extends Notifier<NavigationState?> {
   /// (a car park) it would otherwise happen every second.
   static const _pauseBetweenRecalculations = Duration(seconds: 10);
 
+  /// A route asked for en route gets this long. The general timeout is a
+  /// minute, and while one recalculation waits no other starts: a request
+  /// caught in a dead zone would hold up the next one long after the
+  /// connection is back.
+  @visibleForTesting
+  static Duration requestTimeout = const Duration(seconds: 15);
+
   /// Further than this from the route at the start: recalculate right away.
   static const _farFromStart = 150.0;
 
@@ -355,6 +362,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     _cleanUp();
     final run = ++_run;
     _rejected.clear();
+    _warned.clear();
     _active = true;
     _voiceAtStart = ref.read(voiceProvider);
     _texts = texts;
@@ -567,13 +575,20 @@ class NavigationNotifier extends Notifier<NavigationState?> {
         continue;
       }
       found.add((
-        id: '${feature['id']}:$kind:${c[0]},${c[1]}',
+        // Not the feature's id: that is its place in the whole layer, and
+        // it shifts with every jam that comes or goes elsewhere. The same
+        // accident would be announced again after each refresh.
+        id:
+            '$kind:${c[0].toStringAsFixed(5)},'
+            '${c[1].toStringAsFixed(5)}',
         along: position.along,
         kind: kind,
       ));
     }
     found.sort((a, b) => a.along.compareTo(b.along));
     _incidents = found;
+    // Gone from the layer: a bridge that opens again later is news again.
+    _warned.retainAll({for (final incident in found) incident.id});
   }
 
   /// How far ahead an incident on the route is announced.
@@ -741,6 +756,8 @@ class NavigationNotifier extends Notifier<NavigationState?> {
       status: status,
       fix: fix,
       arrived: status.arrived,
+      // A faster route is no use once you're there.
+      suggestion: status.arrived ? () => null : null,
       gpsLost: false,
       // Back on the route: the old one is the right one again.
       rerouteFailed: status.offRoute && now.rerouteFailed,
@@ -764,8 +781,19 @@ class NavigationNotifier extends Notifier<NavigationState?> {
       _fixes = null;
       _fasterTimer?.cancel();
       _gpsWatch?.cancel();
+      _suggestionExpiry?.cancel();
+      // A recalculation still under way would put a new route on screen
+      // that nothing follows anymore.
+      _inFlight?.cancel();
+      // No longer en route either: the traffic layer goes back to its slow
+      // pace (or stops), and location sharing sends what is left and ends.
+      _layerSubscription?.close();
+      _layerSubscription = null;
+      _camerasSubscription?.close();
+      _camerasSubscription = null;
       WakelockPlus.disable().catchError((Object _) {});
       ref.read(locationProvider.notifier).navigation(null);
+      ref.read(enRouteProvider.notifier).apply(false);
       return;
     }
     if (status.offRoute &&
@@ -810,6 +838,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     }
     final cancel = _inFlight = CancelToken();
     final settings = ref.read(settingsProvider);
+    final deadline = Timer(requestTimeout, cancel.cancel);
     try {
       final routes = await valhalla.route(
         [fix.point, for (final target in now.destinations) target.point],
@@ -820,6 +849,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
         avoidTolls: settings.avoidTolls,
         avoidFerries: settings.avoidFerries,
         alternatives: false,
+        withDelay: false,
         heading: fix.heading,
         cancel: cancel,
       );
@@ -866,13 +896,19 @@ class NavigationNotifier extends Notifier<NavigationState?> {
       // No route from here: the current one stays.
     } on ParallelWaitError {
       // One of the two travel times failed (or navigation stopped meanwhile).
+    } catch (error, stack) {
+      // An answer that isn't a route. This runs on a timer: nobody else
+      // catches it.
+      debugPrint('search for a faster route failed: $error\n$stack');
+    } finally {
+      deadline.cancel();
     }
   }
 
   /// "Take": the suggested route from now on.
   void acceptSuggestion() {
     final now = state, suggestion = now?.suggestion;
-    if (now == null || suggestion == null) return;
+    if (now == null || suggestion == null || now.arrived) return;
     _suggestionExpiry?.cancel();
     _newRoute(suggestion.route, now.destinations);
     if (state?.fix case final latest?) _onFix(latest);
@@ -931,6 +967,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
       ...destinations.skip(skip && destinations.length > 1 ? 1 : 0),
     ];
     var done = false;
+    final deadline = Timer(requestTimeout, cancel.cancel);
     try {
       final routes = await valhalla.route(
         [fix.point, for (final target in ahead(now.destinations)) target.point],
@@ -941,11 +978,15 @@ class NavigationNotifier extends Notifier<NavigationState?> {
         avoidTolls: settings.avoidTolls,
         avoidFerries: settings.avoidFerries,
         alternatives: false,
+        withDelay: false,
         heading: fix.heading,
         cancel: cancel,
       );
       final current = state;
-      if (cancel.isCancelled || current == null || routes.isEmpty) {
+      if (cancel.isCancelled ||
+          current == null ||
+          current.arrived ||
+          routes.isEmpty) {
         return false;
       }
       _suggestionExpiry?.cancel();
@@ -966,11 +1007,14 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     } finally {
       // Whatever went wrong, "recalculating" must not stay on: nothing is
       // recalculated while it is. Unless a newer one took over meanwhile.
+      deadline.cancel();
       if (!done && identical(_inFlight, cancel)) {
-        state = state?.copyWith(
+        final latest = state;
+        state = latest?.copyWith(
           recalculating: false,
-          // A stop that couldn't be added is reported where it was asked.
-          rerouteFailed: stop == null && !skip,
+          // A stop that couldn't be added is reported where it was asked;
+          // after arrival there is nothing left to reroute.
+          rerouteFailed: stop == null && !skip && !latest.arrived,
         );
       }
     }

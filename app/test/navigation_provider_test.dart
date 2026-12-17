@@ -77,10 +77,21 @@ class FakeValhalla extends ValhallaService {
   /// If set, every route request fails with this.
   Object? failure;
 
+  /// If set, a route request only answers once this completes (or fails as
+  /// cancelled when its token is cancelled first): a slow connection.
+  Completer<void>? hold;
+
   /// Called on every request, to capture the state at that moment.
   void Function()? onRequest;
   final requests =
-      <({List<LatLng> points, double? heading, bool alternatives})>[];
+      <
+        ({
+          List<LatLng> points,
+          double? heading,
+          bool alternatives,
+          bool withDelay,
+        })
+      >[];
 
   @override
   Future<List<RouteOption>> route(
@@ -92,6 +103,7 @@ class FakeValhalla extends ValhallaService {
     bool avoidTolls = false,
     bool avoidFerries = false,
     bool alternatives = true,
+    bool withDelay = true,
     double? heading,
     DateTime? departure,
     CancelToken? cancel,
@@ -101,8 +113,18 @@ class FakeValhalla extends ValhallaService {
       points: points,
       heading: heading,
       alternatives: alternatives,
+      withDelay: withDelay,
     ));
     if (failure case final failure?) throw failure;
+    if (hold case final hold?) {
+      await Future.any([hold.future, ?cancel?.whenCancel]);
+      if (cancel?.isCancelled ?? false) {
+        throw DioException.requestCancelled(
+          requestOptions: RequestOptions(),
+          reason: null,
+        );
+      }
+    }
     return [response];
   }
 }
@@ -115,6 +137,18 @@ final texts = NavTexts(
   fasterRoute: (m) => 'Faster route, $m minutes',
   withDistance: (m, sentence) => 'In ${m.round()} m $sentence',
   warning: (kind, m) => 'Caution: $kind in ${(m / 100).round() * 100} m',
+);
+
+/// A traffic layer the test can replace, as a refresh does.
+class _Layer extends Notifier<Map<String, dynamic>?> {
+  @override
+  Map<String, dynamic>? build() => null;
+
+  void show(Map<String, dynamic> layer) => state = layer;
+}
+
+final _layerProvider = NotifierProvider<_Layer, Map<String, dynamic>?>(
+  _Layer.new,
 );
 
 void main() {
@@ -346,9 +380,62 @@ void main() {
     expect(nav.arrived, isTrue);
     expect(voice.sentences.last, 'Aangekomen op je bestemming.');
     expect(source.lastNotification, isNull);
+    // No longer en route: location sharing and the fast traffic polling end
+    // here, not only when "Stop" is tapped.
+    expect(c.read(enRouteProvider), isFalse);
     c.read(navigationProvider.notifier).stop();
     expect(c.read(navigationProvider), isNull);
+    expect(c.read(enRouteProvider), isFalse);
   });
+
+  test('a route that comes in after arrival changes nothing', () async {
+    await start();
+    final points = along(route.points, 50);
+    for (final point in points.take(points.length - 2)) {
+      await driveTo(point);
+    }
+    // A stop is asked for, and the answer is slow.
+    valhalla.hold = Completer<void>();
+    final added = c
+        .read(navigationProvider.notifier)
+        .addStop(Place(label: 'Fuel', point: route.points.first));
+    await Future<void>.delayed(Duration.zero);
+    expect(c.read(navigationProvider)!.recalculating, isTrue);
+    for (final point in points.skip(points.length - 2)) {
+      await driveTo(point);
+    }
+    expect(c.read(navigationProvider)!.arrived, isTrue);
+    valhalla.hold!.complete();
+    expect(await added, isFalse);
+    final nav = c.read(navigationProvider)!;
+    expect(nav.arrived, isTrue);
+    expect(nav.route, same(route));
+    expect(nav.destinations, [target]);
+    expect(nav.recalculating, isFalse);
+    expect(nav.rerouteFailed, isFalse);
+  });
+
+  test(
+    'a recalculation without an answer gives up, so the next can start',
+    () async {
+      final before = NavigationNotifier.requestTimeout;
+      NavigationNotifier.requestTimeout = const Duration(milliseconds: 20);
+      addTearDown(() => NavigationNotifier.requestTimeout = before);
+      await start();
+      for (final point in along(route.points, 20).take(10)) {
+        await driveTo(point);
+      }
+      valhalla.hold = Completer<void>();
+      final added = c
+          .read(navigationProvider.notifier)
+          .addStop(Place(label: 'Fuel', point: route.points.first));
+      await Future<void>.delayed(Duration.zero);
+      expect(c.read(navigationProvider)!.recalculating, isTrue);
+      expect(await added, isFalse);
+      expect(c.read(navigationProvider)!.recalculating, isFalse);
+      expect(c.read(navigationProvider)!.route, same(route));
+    },
+  );
 
   group('faster route while driving', () {
     // A "different" route: the same shape, but 500 m shorter, so it counts as a
@@ -393,6 +480,34 @@ void main() {
       expect(nav.suggestion, isNull);
     });
 
+    test('arrived with a suggestion still up: it goes, and can no longer be '
+        'taken', () async {
+      await enRoute();
+      times(1200, 700);
+      await c.read(navigationProvider.notifier).searchFaster();
+      expect(c.read(navigationProvider)!.suggestion, isNotNull);
+      for (final point in along(route.points, 50)) {
+        await driveTo(point);
+      }
+      expect(c.read(navigationProvider)!.arrived, isTrue);
+      expect(c.read(navigationProvider)!.suggestion, isNull);
+      c.read(navigationProvider.notifier).acceptSuggestion();
+      final nav = c.read(navigationProvider)!;
+      expect(nav.arrived, isTrue);
+      expect(nav.route, same(route));
+    });
+
+    test('en route no time without traffic is asked for', () async {
+      await enRoute();
+      times(1200, 700);
+      await c.read(navigationProvider.notifier).searchFaster();
+      await c
+          .read(navigationProvider.notifier)
+          .addStop(Place(label: 'Fuel', point: route.points.first));
+      expect(valhalla.requests, hasLength(2));
+      expect(valhalla.requests.every((r) => !r.withDelay), isTrue);
+    });
+
     test(
       '"Negeren": the route stays, and the same one does not come back',
       () async {
@@ -404,6 +519,17 @@ void main() {
         expect(c.read(navigationProvider)!.route, same(route));
         await c.read(navigationProvider.notifier).searchFaster();
         expect(c.read(navigationProvider)!.suggestion, isNull);
+      },
+    );
+
+    test(
+      'an answer that is not a route: no suggestion, and no error',
+      () async {
+        await enRoute();
+        valhalla.failure = StateError('not a route');
+        await c.read(navigationProvider.notifier).searchFaster();
+        expect(c.read(navigationProvider)!.suggestion, isNull);
+        expect(c.read(navigationProvider)!.route, same(route));
       },
     );
 
@@ -640,6 +766,70 @@ void main() {
     expect(voice.sentences.where((z) => z.startsWith('Caution')), [
       'Caution: bridge in 1000 m',
     ]);
+  });
+
+  test('the layer is refreshed and the ids shift: still warned once; a bridge '
+      'that opens again, and a new trip, are news again', () async {
+    final points = along(route.points, 20);
+    final bridge = points[50];
+    Map<String, dynamic> layer(List<int> ids) => {
+      'type': 'FeatureCollection',
+      'features': [
+        for (final id in ids)
+          {
+            'type': 'Feature',
+            'id': id,
+            'properties': {'kind': 'bridge'},
+            'geometry': {
+              'type': 'Point',
+              'coordinates': [bridge.longitude, bridge.latitude],
+            },
+          },
+      ],
+    };
+    c.dispose();
+    c = ProviderContainer(
+      overrides: [
+        locationSourceProvider.overrideWithBuild((_, _) => source),
+        voiceProvider.overrideWithValue(voice),
+        valhallaProvider.overrideWithValue(valhalla),
+        trafficLayerProvider.overrideWith(
+          (ref) async => ref.watch(_layerProvider),
+        ),
+      ],
+    );
+    addTearDown(c.dispose);
+    final wait = c.read(locationProvider.notifier).turnOn();
+    await Future<void>.delayed(Duration.zero);
+    source.fixes.add(fix(route.points.first));
+    await wait;
+    Iterable<String> warnings() =>
+        voice.sentences.where((z) => z.startsWith('Caution'));
+    Future<void> show(List<int> ids) async {
+      c.read(_layerProvider.notifier).show(layer(ids));
+      await Future<void>.delayed(Duration.zero);
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await show([7]);
+    await start();
+    await driveTo(points[1]);
+    expect(warnings(), hasLength(1));
+    // The importer numbers the features anew on every cycle.
+    await show([412]);
+    await driveTo(points[2]);
+    expect(warnings(), hasLength(1));
+    // Closed, and open again a while later.
+    await show([]);
+    await driveTo(points[3]);
+    await show([3]);
+    await driveTo(points[4]);
+    expect(warnings(), hasLength(2));
+    // Another trip past the same bridge.
+    c.read(navigationProvider.notifier).stop();
+    await start();
+    await driveTo(points[5]);
+    expect(warnings(), hasLength(3));
   });
 
   test('an accident ahead of you on the route: warned once', () async {

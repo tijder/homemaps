@@ -1,3 +1,4 @@
+import 'package:dio/dio.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:maplibre_gl/maplibre_gl.dart';
@@ -31,6 +32,16 @@ class _AlongRouteSearchState extends ConsumerState<AlongRouteSearch> {
   PoiCategory? _category;
   Future<List<AlongRouteHit>>? _hits;
 
+  /// The search under way: a hundred tiles and a matrix, which nobody waits
+  /// for anymore after another category or closing the sheet.
+  CancelToken? _inFlight;
+
+  @override
+  void dispose() {
+    _inFlight?.cancel();
+    super.dispose();
+  }
+
   static String _label(AppLocalizations l, PoiCategory c) => switch (c) {
     PoiCategory.fuel => l.alongFuel,
     PoiCategory.charging => l.alongCharging,
@@ -48,6 +59,8 @@ class _AlongRouteSearchState extends ConsumerState<AlongRouteSearch> {
   void _choose(PoiCategory category) {
     final l = AppLocalizations.of(context);
     final service = ref.read(alongRouteProvider);
+    _inFlight?.cancel();
+    _inFlight = null;
     setState(() {
       if (_category == category) {
         _category = null;
@@ -55,12 +68,17 @@ class _AlongRouteSearchState extends ConsumerState<AlongRouteSearch> {
         return;
       }
       _category = category;
+      final cancel = _inFlight = CancelToken();
       _hits = service?.search(
         widget.line,
         category,
         profile: ref.read(settingsProvider).profile,
         unnamedLabel: _label(l, category),
+        cancel: cancel,
       );
+      // Cancelled before anything listened (two taps in one frame): not an
+      // error anyone has to hear about.
+      _hits?.ignore();
     });
   }
 

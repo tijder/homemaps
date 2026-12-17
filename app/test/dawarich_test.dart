@@ -356,6 +356,22 @@ void main() {
       expect(c.read(familyLocationsProvider), isEmpty);
     });
 
+    test('an answer that is not a list of locations: the previous ones '
+        'stay', () async {
+      final notifier = c.read(dawarichProvider.notifier);
+      await notifier.signIn(server, 'me@home.nl', 'pw');
+      await notifier.setShowFamily(true);
+      c.listen(familyLocationsProvider, (_, _) {});
+      await c.read(familyLocationsProvider.notifier).fetch();
+      expect(c.read(familyLocationsProvider), hasLength(1));
+      fake.responses['GET /api/v1/families/locations'] = (
+        200,
+        {'locations': 'none'},
+      );
+      await c.read(familyLocationsProvider.notifier).fetch();
+      expect(c.read(familyLocationsProvider).single.userId, 2);
+    });
+
     test('following fetches immediately and then every 5 seconds', () async {
       final notifier = c.read(dawarichProvider.notifier);
       await notifier.signIn(server, 'me@home.nl', 'pw');
