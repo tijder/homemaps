@@ -68,6 +68,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   static const _theme = 'theme:';
 
   MapLibreMapController? _map;
+  FitMap? _fit;
   ({Offset position, LatLng point})? _menu;
   ({Offset position, Map<String, dynamic> info})? _incident;
   late final void Function() _stopMouse;
@@ -592,6 +593,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
           : ref.read(plannerProvider.notifier).choose,
       onLongPress: _pointMenu,
       onController: (controller) => _map = controller,
+      onFit: (fit) => _fit = fit,
       location: onRoad,
       follow:
           nav != null &&
@@ -1481,35 +1483,20 @@ class _MapScreenState extends ConsumerState<MapScreen> {
   /// "Resume".
   void _showOverview() {
     final nav = ref.read(navigationProvider);
-    final map = _map;
-    if (nav == null || map == null) return;
+    final fit = _fit;
+    if (nav == null || fit == null) return;
     final status = nav.status;
     final rest = status == null
         ? nav.route.points
         : [status.onRoute, ...nav.route.points.skip(status.segment + 1)];
     if (rest.length < 2) return;
-    var south = 90.0, north = -90.0, west = 180.0, east = -180.0;
-    for (final p in rest) {
-      south = min(south, p.latitude);
-      north = max(north, p.latitude);
-      west = min(west, p.longitude);
-      east = max(east, p.longitude);
-    }
     _resume?.cancel();
     setState(() => _following = false);
     final low = MediaQuery.sizeOf(context).height < 480;
-    map.animateCamera(
-      CameraUpdate.newLatLngBounds(
-        LatLngBounds(
-          southwest: LatLng(south, west),
-          northeast: LatLng(north, east),
-        ),
-        // Clear of the header and the footer.
-        left: low ? 420 : 48,
-        top: low ? 32 : 190,
-        right: 48,
-        bottom: low ? 32 : 170,
-      ),
+    fit(
+      rest,
+      // Clear of the header and the footer.
+      EdgeInsets.fromLTRB(low ? 420 : 48, low ? 32 : 190, 48, low ? 32 : 170),
     );
   }
 

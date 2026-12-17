@@ -8,6 +8,7 @@ import 'package:maplibre_gl/maplibre_gl.dart';
 import '../models/dawarich.dart';
 import '../models/place.dart';
 import '../models/route.dart';
+import '../map/fit_camera.dart';
 import '../map/map_images.dart';
 import '../map/route_geojson.dart';
 import '../navigation/route_geometry.dart';
@@ -44,6 +45,7 @@ class MapWidget extends StatefulWidget {
     this.family = const [],
     this.onFamilyTapped,
     this.onController,
+    this.onFit,
   });
 
   /// The URL of the map style, or the style itself as JSON (the night version).
@@ -113,9 +115,19 @@ class MapWidget extends StatefulWidget {
   final ValueChanged<FamilyLocation>? onFamilyTapped;
   final ValueChanged<MapLibreMapController>? onController;
 
+  /// Gets, once the map is there, the way to bring points into view.
+  final ValueChanged<FitMap>? onFit;
+
   @override
   State<MapWidget> createState() => _MapWidgetState();
 }
+
+/// Brings [points] into view, north up and flat, in the part of the map that
+/// [clear] leaves free.
+typedef FitMap = Future<void> Function(
+  Iterable<LatLng> points,
+  EdgeInsets clear,
+);
 
 class _MapWidgetState extends State<MapWidget> {
   static const _routeSource = 'routes';
@@ -164,19 +176,11 @@ class _MapWidgetState extends State<MapWidget> {
   int _fittedVersion = 0;
   int _drawSequence = 0;
 
-  /// The screen height the padding was last set for.
-  double? _paddedFor;
+  /// The size of the map itself, from the layout.
+  Size _view = Size.zero;
 
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    // The padding is a share of the height: after turning the phone (or
-    // resizing the window) the old one puts you below the edge.
-    final height = MediaQuery.sizeOf(context).height;
-    if (_paddedFor != null && _paddedFor != height && widget.navigating) {
-      _setPadding();
-    }
-  }
+  /// The height of the map the padding was last set for.
+  double? _paddedFor;
 
   @override
   void didUpdateWidget(MapWidget old) {
@@ -193,7 +197,9 @@ class _MapWidgetState extends State<MapWidget> {
     if (old.driven != widget.driven) _drawDriven();
     if (old.arrow != widget.arrow) _drawArrow();
     if (old.family != widget.family) _drawFamily();
-    if (old.navigating != widget.navigating) _setPadding();
+    if (old.navigating != widget.navigating) {
+      _setPadding(flatten: !widget.navigating);
+    }
     if (widget.follow != null && old.follow != widget.follow) _follow();
     if (old.traffic != widget.traffic || old.showDelay != widget.showDelay) {
       _drawTraffic();
@@ -371,6 +377,9 @@ class _MapWidgetState extends State<MapWidget> {
     _drivenDone = null;
     _circleIndex.clear();
     _fittedVersion = 0;
+    // Also here, not only when navigation starts: a map that is built anew
+    // during navigation (see MapScreen._mapEpoch) never sees that start.
+    await _setPadding();
     await _drawTraffic();
     await _drawEnforcement();
     await _drawDriven();
@@ -493,21 +502,23 @@ class _MapWidgetState extends State<MapWidget> {
     });
   }
 
-  /// Following: your location at about two thirds of the height, so you see
-  /// what lies ahead of you.
-  Future<void> _setPadding() async {
+  /// What the camera keeps clear by itself: see [navigationInsets].
+  EdgeInsets get _insets =>
+      widget.navigating ? navigationInsets(_view) : EdgeInsets.zero;
+
+  /// With [flatten] the map also goes flat and north-up again, for when
+  /// navigation ends.
+  Future<void> _setPadding({bool flatten = false}) async {
     final c = _controller;
     if (c == null) return;
-    final elevation = _paddedFor = MediaQuery.sizeOf(context).height;
+    _paddedFor = _view.height;
     await c.updateContentInsets(
-      widget.navigating
-          ? EdgeInsets.only(top: elevation * 0.35)
-          : EdgeInsets.zero,
+      _insets,
       // Not animated: the next easeCamera would cut that animation short right
       // away, and then the padding stays stuck at zero.
       false,
     );
-    if (!widget.navigating) {
+    if (flatten) {
       final now = c.cameraPosition;
       if (now != null) {
         await c.animateCamera(
@@ -942,26 +953,29 @@ class _MapWidgetState extends State<MapWidget> {
       );
       return;
     }
-    var south = 90.0, north = -90.0, west = 180.0, east = -180.0;
-    for (final p in all) {
-      south = min(south, p.latitude);
-      north = max(north, p.latitude);
-      west = min(west, p.longitude);
-      east = max(east, p.longitude);
-    }
-    await _controller!.animateCamera(
-      CameraUpdate.newLatLngBounds(
-        LatLngBounds(
-          southwest: LatLng(south, west),
-          northeast: LatLng(north, east),
-        ),
-        left: widget.padding.left + 40,
-        top: widget.padding.top + 40,
+    await _fit(
+      all,
+      EdgeInsets.fromLTRB(
+        widget.padding.left + 40,
+        widget.padding.top + 40,
         // The buttons are on the right (layer, compass, settings).
-        right: widget.padding.right + 72,
-        bottom: widget.padding.bottom + 40,
+        widget.padding.right + 72,
+        widget.padding.bottom + 40,
       ),
     );
+  }
+
+  Future<void> _fit(Iterable<LatLng> points, EdgeInsets clear) async {
+    final c = _controller;
+    if (c == null || !mounted) return;
+    final camera = fitCamera(
+      points: points,
+      view: _view,
+      clear: clear,
+      insets: _insets,
+    );
+    if (camera == null) return;
+    await c.animateCamera(CameraUpdate.newCameraPosition(camera));
   }
 
   void _featureTapped(
@@ -996,11 +1010,26 @@ class _MapWidgetState extends State<MapWidget> {
   }
 
   @override
-  Widget build(BuildContext context) => Listener(
-    // On Android touches on the map pass through here; on the web they go to
-    // the map's HTML element, where mouse_web.dart catches them.
-    onPointerDown: (_) => widget.onUserMoved?.call(),
-    child: _map(),
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final view = constraints.biggest;
+      if (view != _view) {
+        _view = view;
+        // The padding is a share of the height: after turning the phone (or
+        // resizing the window) the old one puts you below the edge.
+        if (_paddedFor != null &&
+            _paddedFor != view.height &&
+            widget.navigating) {
+          _setPadding();
+        }
+      }
+      return Listener(
+        // On Android touches on the map pass through here; on the web they go
+        // to the map's HTML element, where mouse_web.dart catches them.
+        onPointerDown: (_) => widget.onUserMoved?.call(),
+        child: _map(),
+      );
+    },
   );
 
   Widget _map() => MapLibreMap(
@@ -1018,6 +1047,7 @@ class _MapWidgetState extends State<MapWidget> {
       controller.onFeatureTapped.add(_featureTapped);
       controller.onFeatureDrag.add(_dragged);
       widget.onController?.call(controller);
+      widget.onFit?.call(_fit);
     },
     onStyleLoadedCallback: _styleLoaded,
     onMapLongClick: (screen, point) => widget.onLongPress(screen, point),
