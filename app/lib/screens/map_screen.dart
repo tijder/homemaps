@@ -38,11 +38,11 @@ import '../utils/mouse_stub.dart'
     if (dart.library.js_interop) '../utils/mouse_web.dart';
 import '../utils/test_hook_stub.dart'
     if (dart.library.js_interop) '../utils/test_hook_web.dart';
-import '../widgets/step_list.dart';
+import '../widgets/map_buttons.dart';
 import '../widgets/map_widget.dart';
-import '../widgets/along_route_search.dart';
+import '../widgets/navigation_overlay.dart';
+import '../widgets/server_unreachable.dart';
 import '../widgets/location_reason.dart';
-import '../widgets/navigation_bar.dart';
 import '../widgets/route_panel.dart';
 import '../widgets/traffic_incident.dart';
 import '../widgets/search_field.dart';
@@ -57,15 +57,6 @@ class MapScreen extends ConsumerStatefulWidget {
 
 class _MapScreenState extends ConsumerState<MapScreen> {
   static const _panelWidth = 380.0;
-
-  /// The choices in the layers menu that turn the traffic layer, the speed
-  /// cameras and your location on or off.
-  static const _traffic = 'traffic';
-  static const _cameras = 'cameras';
-  static const _location = 'location';
-
-  /// Choices for day or night with the "Map" style: `theme:` + [MapTheme].
-  static const _theme = 'theme:';
 
   MapLibreMapController? _map;
   FitMap? _fit;
@@ -216,6 +207,13 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     if (point(parameters['from']) case final from?) {
       planner.setFrom(Place.fromPoint(from));
     }
+  }
+
+  /// From the navigation overlay: "Resume" (true), or the overview of the
+  /// route (false), until "Resume".
+  void _follow(bool following) {
+    _resume?.cancel();
+    setState(() => _following = following);
   }
 
   void _userMoved() {
@@ -528,11 +526,6 @@ class _MapScreenState extends ConsumerState<MapScreen> {
 
     final planner = ref.watch(plannerProvider);
     final settings = ref.watch(settingsProvider);
-    final locationStatus = ref.watch(locationProvider.select((t) => t.status));
-    final locationEnabled =
-        locationStatus == LocationStatus.enabled ||
-        locationStatus == LocationStatus.searching ||
-        locationStatus == LocationStatus.notFound;
     final wide = MediaQuery.sizeOf(context).width >= 800;
     final height = MediaQuery.sizeOf(context).height;
 
@@ -541,7 +534,8 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     if (kIsWeb && ref.read(locationSourceProvider) is SimulationSource) {
       final status = nav?.status;
       publishTestState({
-        'location': ref.read(locationProvider).status.name,
+        // Watched: a status that changes without a fix has to get out too.
+        'location': ref.watch(locationProvider.select((t) => t.status)).name,
         'routeMode': planner.routeMode,
         'routes': planner.routes.value?.length ?? 0,
         'navigating': nav != null,
@@ -630,198 +624,39 @@ class _MapScreenState extends ConsumerState<MapScreen> {
             ),
     );
 
-    final buttons = SafeArea(
-      child: Align(
-        alignment: Alignment.topRight,
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: PointerInterceptor(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                PopupMenuButton<String>(
-                  // Not only the style: traffic, cameras and your location too.
-                  tooltip: l.layers,
-                  icon: const _RoundIcon(Icons.layers_outlined),
-                  initialValue: settings.style,
-                  onSelected: (choice) {
-                    if (choice == _location) {
-                      locationEnabled
-                          ? ref.read(locationProvider.notifier).turnOff()
-                          : _toMyLocation();
-                      return;
-                    }
-                    ref
-                        .read(settingsProvider.notifier)
-                        .modify(
-                          choice == _traffic
-                              ? settings.copyWith(
-                                  trafficOnMap: !settings.trafficOnMap,
-                                )
-                              : choice == _cameras
-                              ? settings.copyWith(
-                                  speedCameras: !settings.speedCameras,
-                                )
-                              : choice.startsWith(_theme)
-                              ? settings.copyWith(
-                                  theme: MapTheme.values.byName(
-                                    choice.substring(_theme.length),
-                                  ),
-                                )
-                              : settings.copyWith(style: choice),
-                        );
-                  },
-                  itemBuilder: (_) => [
-                    for (final style in MapStyle.values)
-                      PopupMenuItem(
-                        value: style.id,
-                        child: PointerInterceptor(child: Text(style.label(l))),
-                      ),
-                    if (settings.style == MapStyle.map.id) ...[
-                      const PopupMenuDivider(),
-                      for (final theme in MapTheme.values)
-                        CheckedPopupMenuItem(
-                          value: '$_theme${theme.name}',
-                          checked: settings.theme == theme,
-                          child: PointerInterceptor(
-                            child: Text(theme.label(l)),
-                          ),
-                        ),
-                    ],
-                    const PopupMenuDivider(),
-                    CheckedPopupMenuItem(
-                      value: _traffic,
-                      checked: settings.trafficOnMap,
-                      child: PointerInterceptor(child: Text(l.trafficOnMap)),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: _cameras,
-                      checked: settings.speedCameras,
-                      child: PointerInterceptor(child: Text(l.speedCameras)),
-                    ),
-                    CheckedPopupMenuItem(
-                      value: _location,
-                      checked: locationEnabled,
-                      child: PointerInterceptor(child: Text(l.myLocation)),
-                    ),
-                  ],
-                ),
-                IconButton(
-                  tooltip: l.myLocation,
-                  icon: _RoundIcon(switch (locationStatus) {
-                    LocationStatus.enabled => Icons.my_location,
-                    LocationStatus.off ||
-                    LocationStatus.searching => Icons.location_searching,
-                    LocationStatus.notFound => Icons.gps_not_fixed,
-                    _ => Icons.location_disabled,
-                  }),
-                  onPressed: _toMyLocation,
-                ),
-                IconButton(
-                  tooltip: l.northUp,
-                  icon: const _RoundIcon(Icons.explore_outlined),
-                  onPressed: _resetNorth,
-                ),
-                IconButton(
-                  tooltip: l.settings,
-                  icon: const _RoundIcon(Icons.settings_outlined),
-                  onPressed: () => context.router.push(SettingsRoute()),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+    final buttons = MapButtons(
+      onMyLocation: _toMyLocation,
+      onNorthUp: _resetNorth,
     );
 
     final menu = _menu == null ? null : _menuOverlay(context, _menu!);
-    final server = ref.watch(mapServerProvider);
+    // Top left, next to the panel or below the search bar, and clear of the
+    // buttons: where the map says what is wrong with it.
+    Widget notice(Widget child) => SafeArea(
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: Padding(
+          padding: EdgeInsets.only(
+            left: wide ? _panelWidth + 12 : 12,
+            top: wide ? 12 : 84,
+            right: 72,
+          ),
+          child: PointerInterceptor(child: child),
+        ),
+      ),
+    );
     // The server doesn't answer: say so, where an empty map would otherwise
     // be all there is to see.
-    final serverDown = !server.hasError || planner.routeMode || _typing
-        ? null
-        : SafeArea(
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: wide ? _panelWidth + 12 : 12,
-                  top: wide ? 12 : 84,
-                  right: 72,
-                ),
-                child: PointerInterceptor(
-                  child: Material(
-                    elevation: 4,
-                    color: Theme.of(context).colorScheme.errorContainer,
-                    borderRadius: BorderRadius.circular(16),
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 8, 8),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(
-                            Icons.cloud_off,
-                            color: Theme.of(context)
-                                .colorScheme
-                                .onErrorContainer,
-                          ),
-                          const SizedBox(width: 12),
-                          Flexible(
-                            child: Text(
-                              l.serverUnreachable,
-                              style: TextStyle(
-                                color: Theme.of(context)
-                                    .colorScheme
-                                    .onErrorContainer,
-                              ),
-                            ),
-                          ),
-                          if (server.isLoading)
-                            const Padding(
-                              padding: EdgeInsets.all(14),
-                              child: SizedBox.square(
-                                dimension: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ),
-                              ),
-                            )
-                          else
-                            TextButton(
-                              onPressed: () =>
-                                  ref.invalidate(mapServerProvider),
-                              child: Text(l.tryAgain),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          );
+    final serverDown =
+        ref.watch(mapServerProvider).hasError && !planner.routeMode && !_typing;
     // The traffic layer is there but without speeds: say so, a map without
     // jams would otherwise read as free roads. Only where jams are drawn.
     final speedsUnknown =
-        serverDown != null ||
-            planner.routeMode ||
-            _typing ||
-            settings.profile != Profile.car ||
-            trafficSpeedsKnown(ref.watch(trafficProvider).value)
-        ? null
-        : SafeArea(
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: Padding(
-                padding: EdgeInsets.only(
-                  left: wide ? _panelWidth + 12 : 12,
-                  top: wide ? 12 : 84,
-                  right: 72,
-                ),
-                child: PointerInterceptor(child: const TrafficSpeedsUnknown()),
-              ),
-            ),
-          );
+        !serverDown &&
+        !planner.routeMode &&
+        !_typing &&
+        settings.profile == Profile.car &&
+        !trafficSpeedsKnown(ref.watch(trafficProvider).value);
     final notification = _incident == null
         ? null
         : _incidentOverlay(context, _incident!.position, _incident!.info);
@@ -846,7 +681,18 @@ class _MapScreenState extends ConsumerState<MapScreen> {
       return backButton(
         Scaffold(
           body: Stack(
-            children: [map, _navigationOverlay(nav, wide), ?notification],
+            children: [
+              map,
+              NavigationOverlay(
+                nav,
+                wide: wide,
+                following: _following,
+                onFollowing: _follow,
+                onStopped: () => _resume?.cancel(),
+                fit: () => _fit,
+              ),
+              ?notification,
+            ],
           ),
         ),
       );
@@ -947,8 +793,8 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                   ),
                 ),
               ),
-            ?serverDown,
-            ?speedsUnknown,
+            if (serverDown) notice(const ServerUnreachable()),
+            if (speedsUnknown) notice(const TrafficSpeedsUnknown()),
             ?notification,
             ?menu,
           ],
@@ -1282,340 +1128,6 @@ class _MapScreenState extends ConsumerState<MapScreen> {
     );
   }
 
-  /// The instruction on top, arrival and stop below; the map in between stays
-  /// clear. Each block its own interceptor: one over the whole screen would make
-  /// the map unusable on the web.
-  Widget _navigationOverlay(NavigationState nav, bool wide) {
-    final l = AppLocalizations.of(context);
-    final actions = ref.read(navigationProvider.notifier);
-    final size = MediaQuery.sizeOf(context);
-    Widget block(Widget child) => ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 460),
-      child: PointerInterceptor(child: child),
-    );
-    final header = block(
-      NavigationHeader(
-        nav,
-        onTap: nav.status == null || nav.arrived ? null : () => _showSteps(nav),
-      ),
-    );
-    // Speed (car), with the camera or section sign above it.
-    final speed =
-        ref.watch(settingsProvider).profile == Profile.car && !nav.arrived
-        ? PointerInterceptor(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (nav.camera != null || nav.section != null) ...[
-                  CameraSign(camera: nav.camera, section: nav.section),
-                  const SizedBox(height: 6),
-                ],
-                SpeedLimitSign(
-                  limit: nav.limit,
-                  source: nav.limitSource,
-                  speed: nav.fix?.speed,
-                ),
-              ],
-            ),
-          )
-        : null;
-    // "Resume" when you're looking around yourself.
-    final resume = !_following && !nav.arrived
-        ? PointerInterceptor(
-            child: FloatingActionButton.extended(
-              onPressed: () {
-                _resume?.cancel();
-                setState(() => _following = true);
-              },
-              icon: const Icon(Icons.navigation),
-              label: Text(l.resume),
-            ),
-          )
-        : null;
-    final suggestion = switch (nav.suggestion) {
-      final suggestion? => block(
-        SuggestionCard(
-          suggestion,
-          onAccept: actions.acceptSuggestion,
-          onIgnore: actions.ignoreSuggestion,
-        ),
-      ),
-      null => null,
-    };
-    final sharingFails = _isSharing() ?? false;
-    final footer = block(
-      NavigationFooter(
-        nav,
-        onStop: () {
-          // After arrival the route is done: back to an empty screen.
-          // Stopping earlier keeps the route so you can resume it.
-          if (nav.arrived) {
-            ref.read(plannerProvider.notifier).clear();
-          }
-          actions.stop();
-          _resume?.cancel();
-        },
-        onMute: actions.mute,
-        onMore: _navigationMenu,
-        attention: sharingFails,
-      ),
-    );
-    // A phone on its side: header, signs and footer don't fit above each
-    // other in some 330 pixels. Instructions and footer on the left, the
-    // signs bottom right, the map in between.
-    if (size.height < 480) {
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(8),
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(
-                width: min(380, size.width * 0.5),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // What's left above the footer; a header with a road sign
-                    // and lanes that needs more scrolls.
-                    Expanded(
-                      child: Align(
-                        alignment: Alignment.topCenter,
-                        child: SingleChildScrollView(child: header),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    if (suggestion != null) ...[
-                      suggestion,
-                      const SizedBox(height: 8),
-                    ],
-                    footer,
-                  ],
-                ),
-              ),
-              const Spacer(),
-              Column(
-                mainAxisAlignment: MainAxisAlignment.end,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  ?resume,
-                  if (resume != null && speed != null)
-                    const SizedBox(height: 8),
-                  ?speed,
-                ],
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-    return SafeArea(
-      child: Padding(
-        padding: const EdgeInsets.all(8),
-        child: Column(
-          crossAxisAlignment: wide
-              ? CrossAxisAlignment.start
-              : CrossAxisAlignment.stretch,
-          children: [
-            header,
-            const Spacer(),
-            // Bottom left: speed (car), and "Resume" when you're looking
-            // around yourself.
-            Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [?speed, const SizedBox(width: 8), ?resume],
-              ),
-            ),
-            if (suggestion != null) ...[suggestion, const SizedBox(height: 8)],
-            footer,
-          ],
-        ),
-      ),
-    );
-  }
-
-  /// "More" in the footer: what you need now and then while driving, as rows
-  /// large enough to hit.
-  void _navigationMenu() {
-    final nav = ref.read(navigationProvider);
-    if (nav == null) return;
-    final l = AppLocalizations.of(context);
-    final sharing = _isSharing();
-    final next = nav.destinations.length > 1 ? nav.destinations.first : null;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (sheet) {
-        Widget row(
-          IconData icon,
-          String title,
-          VoidCallback onTap, {
-          String? subtitle,
-          Color? color,
-        }) => ListTile(
-          minTileHeight: 60,
-          leading: Icon(icon, color: color),
-          title: Text(title),
-          subtitle: subtitle == null ? null : Text(subtitle),
-          onTap: () {
-            Navigator.of(sheet).pop();
-            onTap();
-          },
-        );
-        return PointerInterceptor(
-          child: SafeArea(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  row(Icons.route, l.routeOverview, _showOverview),
-                  row(
-                    Icons.local_gas_station_outlined,
-                    l.alongTheRoute,
-                    () => _searchAlongRoute(nav),
-                  ),
-                  if (next != null)
-                    row(
-                      Icons.skip_next,
-                      l.skipStop(next.display(l)),
-                      () => _skipStop(next),
-                    ),
-                  if (sharing != null)
-                    row(
-                      Icons.share_location,
-                      l.locationSharing,
-                      () => context.router.push(
-                        SettingsCategoryRoute(
-                          category: SettingsCategory.locationSharing.path,
-                        ),
-                      ),
-                      subtitle: ref.read(locationSharerProvider).error,
-                      color: sharing ? const Color(0xFFE65100) : null,
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      },
-    );
-  }
-
-  /// The whole rest of the route in view, north up. Following stops until
-  /// "Resume".
-  void _showOverview() {
-    final nav = ref.read(navigationProvider);
-    final fit = _fit;
-    if (nav == null || fit == null) return;
-    final status = nav.status;
-    final rest = status == null
-        ? nav.route.points
-        : [status.onRoute, ...nav.route.points.skip(status.segment + 1)];
-    if (rest.length < 2) return;
-    _resume?.cancel();
-    setState(() => _following = false);
-    final low = MediaQuery.sizeOf(context).height < 480;
-    fit(
-      rest,
-      // Clear of the header and the footer.
-      EdgeInsets.fromLTRB(low ? 420 : 48, low ? 32 : 190, 48, low ? 32 : 170),
-    );
-  }
-
-  Future<void> _skipStop(Place stop) async {
-    final skipped = await ref.read(navigationProvider.notifier).skipStop();
-    if (!mounted) return;
-    final l = AppLocalizations.of(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(
-          skipped ? l.stopSkipped(stop.display(l)) : l.stopNotSkipped,
-        ),
-      ),
-    );
-  }
-
-  /// For the icon in the footer: null when location sharing is off, `true`
-  /// when sending fails (the points then wait in the queue).
-  bool? _isSharing() {
-    if (!ref.watch(shareSettingsProvider).enabled) return null;
-    return ref.watch(locationSharerProvider).error != null;
-  }
-
-  /// During navigation: the rest of the directions, from the next
-  /// maneuver.
-  void _showSteps(NavigationState nav) {
-    final status = nav.status;
-    if (status == null) return;
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => PointerInterceptor(
-        child: SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(context).height * 0.7,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    AppLocalizations.of(context).instructions,
-                    style: Theme.of(context).textTheme.titleMedium,
-                  ),
-                  const SizedBox(height: 8),
-                  StepList(
-                    nav.route,
-                    startIndex: status.next,
-                    toNext: status.toNext,
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// During navigation: search for a stop along the rest of the route.
-  Future<void> _searchAlongRoute(NavigationState nav) async {
-    final status = nav.status;
-    final line = status == null
-        ? nav.route.points
-        : [status.onRoute, ...nav.route.points.skip(status.segment + 1)];
-    final chosen = await showModalBottomSheet<Place>(
-      context: context,
-      isScrollControlled: true,
-      builder: (context) => PointerInterceptor(
-        child: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
-            child: SingleChildScrollView(
-              child: AlongRouteSearch(
-                line: line,
-                onChosen: (place) => Navigator.of(context).pop(place),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-    if (chosen == null || !mounted) return;
-    // Only say it's added once the route through it is there.
-    final added = await ref.read(navigationProvider.notifier).addStop(chosen);
-    if (!mounted) return;
-    final l = AppLocalizations.of(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(added ? l.stopAdded(chosen.label) : l.stopNotAdded),
-      ),
-    );
-  }
-
   /// What's going on at a tapped piece of traffic, next to where you tapped.
   /// Like the point menu: a plane over the map that closes on a tap.
   Widget _incidentOverlay(
@@ -1715,19 +1227,6 @@ class _SaveButton extends StatelessWidget {
       ),
     );
   }
-}
-
-class _RoundIcon extends StatelessWidget {
-  const _RoundIcon(this.icon);
-
-  final IconData icon;
-
-  @override
-  Widget build(BuildContext context) => CircleAvatar(
-    backgroundColor: Theme.of(context).colorScheme.surface,
-    foregroundColor: Theme.of(context).colorScheme.onSurface,
-    child: Icon(icon),
-  );
 }
 
 /// Android without a configured server: there's nothing to show yet.

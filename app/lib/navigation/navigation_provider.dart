@@ -5,7 +5,6 @@ import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
-import 'package:maplibre_gl/maplibre_gl.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../l10n/app_localizations.dart';
@@ -18,15 +17,16 @@ import '../providers/services.dart';
 import '../providers/settings.dart';
 import '../providers/location.dart';
 import '../services/valhalla_service.dart';
-import '../utils/enforcement.dart';
 import '../utils/msi.dart';
 import '../utils/timed_speed_limits.dart';
-import '../utils/temporary_speed_limits.dart';
 import 'announcer.dart';
 import 'lane_choice.dart';
 import 'simulation.dart';
 import 'voice.dart';
+import 'route_data.dart';
 import 'route_tracker.dart';
+
+export 'route_data.dart' show CameraAhead, LimitSource, SectionProgress;
 
 /// What navigation says and shows in the user's language. The screen builds
 /// this from the translations; the notifier has no context of its own.
@@ -232,28 +232,10 @@ class NavigationState {
   );
 }
 
-typedef CameraAhead = ({CameraKind kind, double ahead, int? maxspeed});
-
-typedef SectionProgress = ({double remaining, int? averageKmh, int? maxspeed});
-
-/// Where the speed limit en route comes from.
-enum LimitSource {
-  /// The fixed limit from OSM.
-  osm,
-
-  /// A limit that depends on the time of day (130 after 19:00).
-  timeOfDay,
-
-  /// A temporary limit for roadworks or an event (NDW).
-  roadworks,
-
-  /// The MSI signs above the road (red ring).
-  msi,
-}
-
 /// Null while not navigating.
 class NavigationNotifier extends Notifier<NavigationState?> {
-  RouteTracker? _tracker;
+  /// The route being driven and what lies along it; a new one per route.
+  RouteData? _data;
   Announcer? _announcer;
   ProviderSubscription<LocationFix?>? _fixes;
   Timer? _fasterTimer;
@@ -262,49 +244,18 @@ class NavigationNotifier extends Notifier<NavigationState?> {
 
   Timer? _suggestionExpiry;
 
-  /// Incidents (accident, breakdown, object) on the current route, in order of
-  /// where they are; and which have already been announced.
-  List<({String id, double along, String kind})> _incidents = const [];
+  /// Which incidents on the route have already been announced. For the
+  /// whole trip, not per route: the same accident is still there after a
+  /// recalculation.
   final _warned = <String>{};
   ProviderSubscription<Map<String, dynamic>?>? _layerSubscription;
-
-  /// Speed cameras and sections on the current route; see [camerasOnRoute].
-  CamerasOnRoute _cameras = CamerasOnRoute.empty;
   ProviderSubscription<Map<String, dynamic>?>? _camerasSubscription;
-
-  /// Where and when you drove into the current section, for the average.
-  ({String id, double along, DateTime time})? _sectionEntry;
-
-  /// Speed limit and OSM way per stretch of the current route (see
-  /// [ValhallaService.speedLimits]); empty until they're in.
-  List<StretchLimit> _limits = const [];
-
-  /// The gantries with MSI signs above the route, from the traffic layer.
-  List<Gantry> _gantries = const [];
-
-  /// Temporary speed limit per stretch of the route (roadworks, event), from
-  /// the traffic layer; see [temporarySpeedLimits].
-  List<int?> _temporary = const [];
-
-  /// The intersections with lanes on the current route, in order along the
-  /// route (see [ValhallaService.lanes]); empty until they're in. Their
-  /// `notBefore` comes from [_sideRoads], once those are in too.
-  List<LaneJunction> _lanes = const [];
-
-  /// The side roads along the current route (see [ValhallaService.attributes]),
-  /// or null until they're in.
-  List<({double along, bool right})>? _sideRoads;
 
   /// Rejected routes (by length), so as not to keep suggesting the same one.
   final _rejected = <int>{};
 
   /// How long a suggestion stays up without a choice.
   static const suggestionDuration = Duration(seconds: 45);
-
-  /// How far along the current route each waypoint lies (every destination
-  /// but the last), in order. Valhalla gets them as `through`, which has no
-  /// arrival maneuver, so this is how a passed one is recognised.
-  List<double> _viaAlong = const [];
 
   /// "Recalculating route." is said once per time you leave the route, not on
   /// every attempt while there's no connection.
@@ -388,7 +339,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     _layerSubscription = ref.listen(
       trafficLayerProvider.select((v) => v.value),
       (_, layer) {
-        if (state case final now?) _readLayer(now.route, layer);
+        if (state != null) _readLayer(layer);
       },
       fireImmediately: true,
     );
@@ -396,7 +347,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     _camerasSubscription = ref.listen(
       enforcementProvider.select((v) => v.value),
       (_, layer) {
-        if (state case final now?) _readCameras(now.route, layer);
+        if (state != null) _data?.readCameras(layer);
       },
       fireImmediately: true,
     );
@@ -448,27 +399,8 @@ class NavigationNotifier extends Notifier<NavigationState?> {
 
   void _newRoute(RouteOption route, List<Place> destinations) {
     _saidRecalculating = false;
-    _limits = const [];
-    _temporary = const [];
-    _gantries = const [];
-    _fetchLimits(route);
-    _lanes = const [];
-    _sideRoads = null;
-    _fetchLanes(route);
-    _incidents = const [];
-    _cameras = CamerasOnRoute.empty;
-    _sectionEntry = null;
-    final tracker = _tracker = RouteTracker(route);
-    // A place may lie well off the road Valhalla snapped it to (a shop behind
-    // its car park), so any distance counts. One that isn't found at all
-    // counts as the end of the route: it's never passed before that.
-    _viaAlong = [
-      for (final along in tracker.alongOf([
-        for (final via in destinations.take(max(0, destinations.length - 1)))
-          via.point,
-      ], within: double.infinity))
-        along ?? tracker.length,
-    ];
+    final data = _data = RouteData(route, _profile, destinations);
+    if (ref.read(valhallaProvider) case final valhalla?) data.fetch(valhalla);
     _announcer = Announcer(route, _profile, withDistance: _texts.withDistance);
     final source = ref.read(locationSourceProvider);
     if (source is SimulationSource) source.drive(route);
@@ -478,117 +410,20 @@ class NavigationNotifier extends Notifier<NavigationState?> {
       fix: state?.fix,
       muted: state?.muted ?? false,
     );
-    _readLayer(route, ref.read(trafficLayerProvider).value);
-    _readCameras(route, ref.read(enforcementProvider).value);
+    _readLayer(ref.read(trafficLayerProvider).value);
+    data.readCameras(ref.read(enforcementProvider).value);
   }
 
-  /// Which cameras are on the route; only for the car.
-  void _readCameras(RouteOption route, Map<String, dynamic>? layer) {
-    final tracker = _tracker;
-    if (tracker == null || !identical(tracker.route, route)) return;
-    _cameras = _profile == Profile.car && layer != null
-        ? camerasOnRoute(tracker, layer)
-        : CamerasOnRoute.empty;
-  }
-
-  /// A section you drove into less than this after its start: the average
-  /// is worth showing.
-  static const _sectionEntryMargin = 150.0;
-
-  /// The camera ahead and the section you're in, at [status].
-  ({CameraAhead? camera, SectionProgress? section}) _camerasAt(
-    NavStatus status,
-    LocationFix fix,
-  ) {
-    final section = _cameras.sectionAt(status.along);
-    if (section == null) {
-      _sectionEntry = null;
-      return (
-        camera: _cameras.next(status.along, _warnDistance),
-        section: null,
-      );
-    }
-    var entry = _sectionEntry;
-    if (entry == null || entry.id != section.id) {
-      entry = _sectionEntry = (
-        id: section.id,
-        along: status.along,
-        time: fix.time,
-      );
-    }
-    final seconds = fix.time.difference(entry.time).inMilliseconds / 1000;
-    final driven = status.along - entry.along;
-    final measured =
-        entry.along - section.start < _sectionEntryMargin && seconds >= 5;
-    return (
-      camera: null,
-      section: (
-        remaining: section.end - status.along,
-        averageKmh: measured ? (driven / seconds * 3.6).round() : null,
-        maxspeed: section.maxspeed,
-      ),
-    );
-  }
-
-  /// What in the traffic layer matters for the route: incidents, temporary
-  /// speed limits and MSI signs.
-  void _readLayer(RouteOption route, Map<String, dynamic>? layer) {
-    _readIncidents(route, layer);
-    _temporary = temporarySpeedLimits(route.points, layer);
-    final tracker = _tracker;
-    if (tracker != null && identical(tracker.route, route)) {
-      _gantries = gantriesOnRoute(tracker, layer);
-    }
-  }
-
-  /// Which incidents from the traffic layer are on this route: within 30 m of
-  /// the line, and on your side of the road (an accident on the other
-  /// carriageway of the motorway is close by too). An open bridge has no
-  /// side.
-  void _readIncidents(RouteOption route, Map<String, dynamic>? layer) {
-    final tracker = _tracker;
-    if (layer == null || tracker == null || !identical(tracker.route, route)) {
-      return;
-    }
-    final found = <({String id, double along, String kind})>[];
-    for (final feature in (layer['features'] as List? ?? const [])) {
-      if (feature is! Map) continue;
-      final props = (feature['properties'] as Map?) ?? const {};
-      final kind = props['kind'];
-      final geometry = feature['geometry'] as Map?;
-      if (kind is! String ||
-          !const {
-            'accident',
-            'breakdown',
-            'obstacle',
-            'bridge',
-          }.contains(kind) ||
-          geometry?['type'] != 'Point') {
-        continue;
-      }
-      final c = (geometry!['coordinates'] as List).cast<num>();
-      final position = tracker.locate(LatLng(c[1].toDouble(), c[0].toDouble()));
-      final heading = props['bearing'];
-      if (position.distance > 30) continue;
-      if (heading is num &&
-          angleDiff(heading.toDouble(), position.heading) > 90) {
-        continue;
-      }
-      found.add((
-        // Not the feature's id: that is its place in the whole layer, and
-        // it shifts with every jam that comes or goes elsewhere. The same
-        // accident would be announced again after each refresh.
-        id:
-            '$kind:${c[0].toStringAsFixed(5)},'
-            '${c[1].toStringAsFixed(5)}',
-        along: position.along,
-        kind: kind,
-      ));
-    }
-    found.sort((a, b) => a.along.compareTo(b.along));
-    _incidents = found;
+  /// What in the traffic layer matters for the current route.
+  void _readLayer(Map<String, dynamic>? layer) {
+    final data = _data;
+    if (data == null) return;
+    data.readLayer(layer);
     // Gone from the layer: a bridge that opens again later is news again.
-    _warned.retainAll({for (final incident in found) incident.id});
+    // Without a layer nothing is known to be gone.
+    if (layer != null) {
+      _warned.retainAll({for (final incident in data.incidents) incident.id});
+    }
   }
 
   /// How far ahead an incident on the route is announced.
@@ -598,116 +433,12 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     Profile.walk => 200,
   };
 
-  /// The speed limit here. The MSI signs above the road take precedence (red
-  /// ring); otherwise the lower of a temporary one (roadworks) and the normal
-  /// one, where the normal one may depend on the time of day (130 after
-  /// 19:00).
-  ({int? kmh, LimitSource source}) _limit(NavStatus status) {
-    if (msiLimit(_gantries, status.along) case final msi?) {
-      return (kmh: msi, source: LimitSource.msi);
-    }
-    final segment = status.segment;
-    final stretch = segment < _limits.length
-        ? _limits[segment]
-        : (limit: null, way: null);
-    final times =
-        ref.read(timedSpeedLimitsProvider).value ?? TimedSpeedLimits.empty;
-    final now = times.limitAt(stretch.way, stretch.limit, DateTime.now());
-    final normal = (
-      kmh: now,
-      source: now != stretch.limit ? LimitSource.timeOfDay : LimitSource.osm,
-    );
-    final work = segment < _temporary.length ? _temporary[segment] : null;
-    if (work != null && (normal.kmh == null || work < normal.kmh!)) {
-      return (kmh: work, source: LimitSource.roadworks);
-    }
-    return normal;
-  }
-
-  /// In the background: the speed limits along the route (car only).
-  Future<void> _fetchLimits(RouteOption route) async {
-    final valhalla = ref.read(valhallaProvider);
-    if (valhalla == null || _profile != Profile.car) return;
-    final attributes = await valhalla
-        .attributes(route.points, _profile)
-        .catchError((Object _) => null);
-    final tracker = _tracker;
-    // A different route in the meantime: this one no longer applies.
-    if (attributes == null ||
-        tracker == null ||
-        !identical(state?.route, route) ||
-        !identical(tracker.route, route)) {
-      return;
-    }
-    _limits = attributes.limits;
-    final along = tracker.alongOf([
-      for (final road in attributes.sideRoads) road.position,
-    ]);
-    _sideRoads = [
-      for (final (i, road) in attributes.sideRoads.indexed)
-        if (along[i] != null) (along: along[i]!, right: road.right),
-    ];
-    _lanes = _withSideRoads(_lanes);
-  }
-
-  /// Each junction's `notBefore`: the last side road before it (and after the
-  /// junction before it) to the side of its correct lanes. Nothing changes as
-  /// long as the side roads aren't in.
-  List<LaneJunction> _withSideRoads(List<LaneJunction> junctions) {
-    final roads = _sideRoads;
-    if (roads == null) return junctions;
-    var previous = 0.0;
-    return [
-      for (final junction in junctions)
-        () {
-          final right = laneSide(junction.perLane);
-          var notBefore = 0.0;
-          if (right != null) {
-            for (final road in roads) {
-              if (road.along <= previous || road.along >= junction.along) {
-                continue;
-              }
-              if (road.right == right) notBefore = max(notBefore, road.along);
-            }
-          }
-          previous = junction.along;
-          return (
-            along: junction.along,
-            notBefore: notBefore,
-            perLane: junction.perLane,
-          );
-        }(),
-    ];
-  }
-
-  /// In the background: the lanes along the route (car only).
-  Future<void> _fetchLanes(RouteOption route) async {
-    final valhalla = ref.read(valhallaProvider);
-    if (valhalla == null || _profile != Profile.car) return;
-    final advice = await valhalla
-        .lanes(route.points, _profile)
-        .catchError((Object _) => null);
-    final tracker = _tracker;
-    if (advice == null ||
-        tracker == null ||
-        !identical(state?.route, route) ||
-        !identical(tracker.route, route)) {
-      return;
-    }
-    final along = tracker.alongOf([for (final a in advice) a.position]);
-    _lanes = _withSideRoads([
-      for (final (i, a) in advice.indexed)
-        if (along[i] != null)
-          (along: along[i]!, notBefore: 0.0, perLane: a.perLane),
-    ]);
-  }
-
   void _onFix(LocationFix fix) {
-    final now = state, tracker = _tracker, announcer = _announcer;
-    if (now == null || tracker == null || announcer == null || now.arrived) {
+    final now = state, data = _data, announcer = _announcer;
+    if (now == null || data == null || announcer == null || now.arrived) {
       return;
     }
-    final status = tracker.track(fix);
+    final status = data.tracker.track(fix);
     _gpsWatch?.cancel();
     _gpsWatch = Timer(gpsLostAfter, _noFix);
     // The first fix is far from the start ("from" was another address): don't
@@ -725,7 +456,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
         _voice.say(sentence);
       }
       // An accident or breakdown ahead of you on the route: once.
-      for (final incident in _incidents) {
+      for (final incident in data.incidents) {
         final ahead = incident.along - status.along;
         if (ahead < 0) continue;
         if (ahead > _warnDistance) break;
@@ -738,20 +469,18 @@ class NavigationNotifier extends Notifier<NavigationState?> {
     // destination itself always stays.
     var destinations = now.destinations;
     if (!status.offRoute && status.deviation < RouteTracker.maxDeviation) {
-      var passed = 0;
-      while (passed < _viaAlong.length &&
-          passed < destinations.length - 1 &&
-          status.along >= _viaAlong[passed] - RouteTracker.arrivalRadius) {
-        passed++;
-      }
-      if (passed > 0) {
-        destinations = destinations.sublist(passed);
-        _viaAlong = _viaAlong.sublist(passed);
-      }
+      final passed = data.passVias(
+        status.along,
+        atMost: destinations.length - 1,
+      );
+      if (passed > 0) destinations = destinations.sublist(passed);
     }
     if (!status.offRoute) _saidRecalculating = false;
-    final limit = _limit(status);
-    final cameras = _camerasAt(status, fix);
+    final limit = data.limitAt(
+      status,
+      ref.read(timedSpeedLimitsProvider).value ?? TimedSpeedLimits.empty,
+    );
+    final cameras = data.camerasAt(status, fix, warnDistance: _warnDistance);
     state = now.copyWith(
       status: status,
       fix: fix,
@@ -764,15 +493,10 @@ class NavigationNotifier extends Notifier<NavigationState?> {
       destinations: destinations,
       limit: () => limit.kmh,
       limitSource: limit.source,
-      matrix: () => nextGantry(_gantries, status.along),
+      matrix: () => data.matrixAt(status.along),
       camera: () => cameras.camera,
       section: () => cameras.section,
-      lanes: () => chooseLanes(
-        _lanes,
-        along: status.along,
-        maneuver: tracker.toManeuver(status.next),
-        speed: fix.speed,
-      ),
+      lanes: () => data.lanesAt(status, fix.speed),
     );
     if (status.arrived) {
       // Done: no more screen-on and no background service. The screen keeps
@@ -824,7 +548,7 @@ class NavigationNotifier extends Notifier<NavigationState?> {
   Future<void> searchFaster() async {
     final now = state;
     final valhalla = ref.read(valhallaProvider);
-    final tracker = _tracker;
+    final tracker = _data?.tracker;
     final status = now?.status, fix = now?.fix;
     if (now == null ||
         valhalla == null ||
