@@ -3,6 +3,7 @@ import urllib.error
 
 import pytest
 
+from homemaps_traffic import matcher
 from homemaps_traffic.matcher import Match, MatchCache, Valhalla, _covered, _dedupe
 
 
@@ -161,6 +162,29 @@ def test_no_route_is_definitive_but_a_dropped_connection_is_not(tmp_path):
     assert MatchCache(tmp_path / "c.json", tileset=6).matches == {}
     # A different match rule too.
     assert MatchCache(tmp_path / "c.json", tileset=5, covered_only=True).matches == {}
+
+
+def test_a_long_match_is_saved_along_the_way(tmp_path, monkeypatch):
+    monkeypatch.setattr(matcher, "SAVE_EVERY", 2)
+    path = tmp_path / "c.json"
+    cache = MatchCache(path, tileset=5)
+    items = {str(i): ((float(i), 1.0), (float(i), 1.001)) for i in range(5)}
+    saved = []
+
+    def alive():
+        # What a restart at this moment would find.
+        saved.append(len(MatchCache(path, tileset=5).matches))
+
+    valhalla = FakeValhalla(lambda path, body: _route(0.1) if path == "/route" else _trace(9))
+    cache.fill(valhalla, items, threads=2, alive=alive)
+    assert saved == [2, 4]
+
+
+def test_a_cache_that_cannot_be_saved_does_not_stop_the_cycle(tmp_path, caplog):
+    cache = MatchCache(tmp_path / "gone" / "c.json", tileset=5)
+    cache.matches["a"] = None
+    cache.save()
+    assert "c.json not saved" in caplog.text
 
 
 def test_match_from_before_the_route_shape_is_matched_again(tmp_path):

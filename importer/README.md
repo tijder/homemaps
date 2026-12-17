@@ -76,16 +76,26 @@ Settings: see the docstring of `main.py`. Metrics on `[::]:9100/metrics`
 NDW renames feeds, serves a truncated file now and then, and is sometimes
 simply down. What happens then:
 
-- **Travel times** fail the cycle. The speeds and closures of the last good
-  cycle stay until `STALE_SECONDS` (three intervals, at least 15 minutes);
-  after that they are cleared from `traffic.tar` and the map layer answers 503.
-  Valhalla has no expiry of its own, so without this an old jam would stay in
-  every route.
+- **Travel times** keep the measurements of the last good fetch until
+  `STALE_SECONDS` (three intervals, at least 15 minutes); after that the speeds
+  are cleared from `traffic.tar` and the jams leave the map layer. Valhalla has
+  no expiry of its own, so without this an old jam would stay in every route.
+  The closures and the rest of the layer go on.
   The same goes for a file that arrives but was published longer ago than
   that: NDW makes this feed every minute, and an old file served with a 200
   is not live traffic.
 - **Closures** keep the measures of the last good fetch for the same time; the
-  speeds are written either way.
+  speeds are written either way. A file published more than six hours ago
+  counts as not arrived (a closure lasts hours or days, so until then an old
+  file is better than none).
+- A feed without a `publicationTime` cannot be checked for its age: one line
+  in the log and `homemaps_traffic_feed_publication_time_missing{feed=…}` = 1.
+  Otherwise it is in `homemaps_traffic_travel_times_published_timestamp_seconds`
+  and `homemaps_traffic_closures_published_timestamp_seconds`.
+- Every fetch is tried twice (not after a 4xx).
+- **A cycle that breaks off** on something else (a full disk, a bug) leaves
+  what the last good cycle wrote until `STALE_SECONDS`; after that everything
+  is cleared from `traffic.tar` and the map layer answers 503.
 - **Everything else** (incidents, bridges, maximum speeds, the planning feed, the
   measurement site configuration) only costs that part.
 - **MSI signs** are withdrawn from the layer after five minutes without a good
@@ -96,4 +106,5 @@ Per feed there is `homemaps_traffic_feed_last_success_timestamp_seconds{feed=…
 (0 = never arrived) and `homemaps_traffic_feed_failures_total{feed=…}`.
 `/healthz` answers 503 when the cycle or the MSI loop has stopped running
 (not when NDW is down: a restart does not help against that); the chart uses
-it as liveness probe.
+it as liveness probe. The first match on a new tileset (67,000 segments) saves
+the cache and reports in every 5,000, so a restart halfway does not start over.

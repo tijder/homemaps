@@ -173,3 +173,10 @@ def test_signed_varint_roundtrip():
     data = _field(1, _deltas([-5, 3]))
     assert enforcement._deltas(dict(enforcement._fields(data))[1]) == [-5, 3]
     assert _varint(0) == b"\x00"
+
+
+def test_offsets_are_plain_int64_not_zigzag():
+    # osmformat.proto: `optional int64 lat_offset = 19`, `lon_offset = 20`.
+    negative = (1 << 64) - 2_000_000_000  # -2 degrees, as two's complement
+    block = enforcement._Block(_field(19, 1_000_000_000) + _field(20, negative))
+    assert block.point(0, 0) == (-2.0, 1.0)

@@ -4,15 +4,22 @@ withdrawn, and that the loop goes on."""
 import gzip
 import http.client
 import io
+import signal
+import socket
+import subprocess
+import sys
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 import pytest
 
-from homemaps_traffic import main
+from homemaps_traffic import main, matcher
+from homemaps_traffic import traffictile as tt
 from homemaps_traffic.matcher import Match
 
 FIXTURES = Path(__file__).parent / "fixtures"
+SOURCE = str(Path(__file__).parent.parent / "src")
 
 TRAVEL_TIMES = "reistijden_meetgegevens.xml.gz"
 SITES = "reistijden_configuratie_meetlocaties.xml.gz"
@@ -21,6 +28,28 @@ CLOSURES = "tijdelijke_verkeersmaatregelen_afsluitingen.xml.gz"
 
 def _gzip(name: str) -> bytes:
     return gzip.compress((FIXTURES / name).read_bytes())
+
+
+def _stamped(name: str, published: str) -> bytes:
+    """The fixture as NDW would have made it at [published]."""
+    xml = (FIXTURES / name).read_text()
+    first = xml.index("<", xml.index("?>") + 2)
+    end_of_root = xml.index(">", first) + 1
+    stamped = (
+        f"{xml[:end_of_root]}<publicationTime>{published}</publicationTime>{xml[end_of_root:]}"
+    )
+    return gzip.compress(stamped.encode())
+
+
+def _ago(seconds: float) -> str:
+    return (main.datetime.now(main.UTC) - main.timedelta(seconds=seconds)).isoformat()
+
+
+def _closure_in_effect() -> bytes:
+    """The closures with ACTIEF still running, whenever the test runs."""
+    xml = (FIXTURES / "closures.xml").read_text()
+    assert "2026-11-12T15:00:00Z" in xml
+    return gzip.compress(xml.replace("2026-11-12T15:00:00Z", "2099-01-01T00:00:00Z").encode())
 
 
 class Feeds:
@@ -114,16 +143,46 @@ def test_closures_feed_down_keeps_speeds_and_earlier_closures(tmp_path, feeds):
     assert importer.measures == []
 
 
-def test_truncated_feed_fails_the_cycle_and_stale_traffic_is_cleared(tmp_path, feeds):
+def test_travel_times_down_keeps_closures_and_the_layer(tmp_path, feeds):
+    feeds.files[CLOSURES] = _closure_in_effect()
+    state = main.State()
+    importer, tar = _importer(tmp_path, state)
+    importer.cycle()
+    before = dict(tar.records)
+    closed = {graphid for graphid, value in before.items() if tt.is_closed(value)}
+    assert closed and closed != before.keys()
+
+    # Truncated: the cycle goes on with the travel times of the last good fetch.
+    feeds.files[TRAVEL_TIMES] = _gzip("travel_times.xml")[:-20]
+    importer.cycle()
+    assert state.values['feed_failures_total{feed="travel_times"}'] == 1
+    assert tar.records == before
+
+    # Once those are stale the speeds go; the closures and the layer stay.
+    importer.travel_times_fetched -= importer.stale_seconds + 1
+    importer.cycle()
+    assert tar.records.keys() == closed
+    assert b'"closed"' in state.layer[0]
+    assert state.values['feed_failures_total{feed="travel_times"}'] == 2
+
+    # And back once the feed is.
+    feeds.files[TRAVEL_TIMES] = _gzip("travel_times.xml")
+    importer.cycle()
+    assert tar.records == before
+
+
+def test_a_cycle_that_breaks_off_leaves_no_stale_traffic(tmp_path, feeds, monkeypatch):
     state = main.State()
     importer, tar = _importer(tmp_path, state)
     importer.cycle()
     assert tar.records
 
-    feeds.files[TRAVEL_TIMES] = _gzip("travel_times.xml")[:-20]
-    with pytest.raises(main.FEED_ERRORS):
+    def broken(*_):
+        raise RuntimeError("a bug")
+
+    monkeypatch.setattr(main, "compute_speeds", broken)
+    with pytest.raises(RuntimeError):
         importer.cycle()
-    assert state.values['feed_failures_total{feed="travel_times"}'] == 1
     # Not stale yet: the last good cycle stays in effect.
     importer.expire()
     assert tar.records and state.layer is not None
@@ -134,10 +193,88 @@ def test_truncated_feed_fails_the_cycle_and_stale_traffic_is_cleared(tmp_path, f
     assert tar.records == {}
     assert state.layer is None
 
-    # And back once the feed is.
-    feeds.files[TRAVEL_TIMES] = _gzip("travel_times.xml")
+
+def test_planning_feed_comes_after_writing(tmp_path, feeds, monkeypatch):
+    state = main.State()
+    importer, tar = _importer(tmp_path, state, planning_seconds=3600)
+
+    def broken(*_):
+        raise RuntimeError("a bug")
+
+    feeds.files[main.PLANNING] = _gzip("planning.xml")
+    monkeypatch.setattr(main.maplayer, "planned_closures", broken)
+    with pytest.raises(RuntimeError):
+        importer.cycle()
+    # Whatever the planning feed does, Valhalla has its speeds by then.
+    assert tar.records
+
+
+def test_planning_feed_that_fails_is_asked_for_again_next_cycle(tmp_path, feeds):
+    state = main.State()
+    importer, _ = _importer(tmp_path, state, planning_seconds=3600)
     importer.cycle()
-    assert tar.records and state.layer is not None
+    assert state.values['feed_failures_total{feed="planning"}'] == 1
+    feeds.files[main.PLANNING] = _gzip("planning.xml")
+    importer.cycle()
+    assert state.planned is not None
+    # And then once an hour again.
+    importer.cycle()
+    assert feeds.fetched.count(main.PLANNING) == 2
+
+
+def test_an_old_closures_file_has_not_arrived(tmp_path, feeds):
+    state = main.State()
+    importer, _ = _importer(tmp_path, state)
+    feeds.files[CLOSURES] = _stamped("closures.xml", _ago(60))
+    importer.cycle()
+    measures = len(importer.measures)
+    assert measures
+    assert state.values['feed_publication_time_missing{feed="closures"}'] == 0
+    assert "closures_published_timestamp_seconds" in state.values
+
+    # NDW's generator stands still but the file keeps coming: like a failed
+    # fetch, the earlier measures stay until they are stale.
+    feeds.files[CLOSURES] = _stamped("closures.xml", _ago(main.CLOSURES_STALE_SECONDS + 60))
+    importer.cycle()
+    assert state.values['feed_failures_total{feed="closures"}'] == 1
+    assert len(importer.measures) == measures
+
+
+def test_a_feed_without_publication_time_shows(tmp_path, feeds, caplog):
+    state = main.State()
+    importer, _ = _importer(tmp_path, state)
+    importer.cycle()
+    importer.cycle()
+    assert state.values['feed_publication_time_missing{feed="travel_times"}'] == 1
+    assert state.values['feed_publication_time_missing{feed="closures"}'] == 1
+    # Said once, not every cycle.
+    assert caplog.text.count("travel_times: no publicationTime") == 1
+
+
+def test_fetch_tries_once_more(monkeypatch):
+    answers: list = [ConnectionResetError(), io.BytesIO(b"feed")]
+    waited = []
+
+    def urlopen(request, timeout):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(main.urllib.request, "urlopen", urlopen)
+    monkeypatch.setattr(main.time, "sleep", waited.append)
+    assert main.fetch("http://ndw/feed.xml.gz").read() == b"feed"
+    assert waited == [main.FETCH_RETRY_SECONDS]
+
+    # Twice is enough, and a feed that is gone is not asked for again.
+    answers[:] = [ConnectionResetError(), ConnectionResetError(), io.BytesIO(b"feed")]
+    with pytest.raises(ConnectionResetError):
+        main.fetch("http://ndw/feed.xml.gz")
+    gone = urllib.error.HTTPError("http://ndw/feed.xml.gz", 404, "Not Found", {}, None)
+    answers[:] = [gone, io.BytesIO(b"feed")]
+    with pytest.raises(urllib.error.HTTPError):
+        main.fetch("http://ndw/feed.xml.gz")
+    assert len(answers) == 1
 
 
 def test_sites_are_not_fetched_again_for_the_same_unknown_site(tmp_path, feeds):
@@ -176,6 +313,17 @@ def test_msi_loop_survives_whatever_a_feed_raises(feeds, error):
     feeds.files[main.MSI_DISPLAYS] = error
     signs.once()
     assert state.values['feed_failures_total{feed="msi"}'] == 1
+
+
+def test_msi_signs_without_locations_have_not_arrived(feeds):
+    state = main.State()
+    signs = main.MsiSigns("http://ndw", state, 60)
+    # Neither file is there: the signs were never asked for.
+    signs.once()
+    assert state.values['feed_failures_total{feed="msi_locations"}'] == 1
+    assert state.values['feed_failures_total{feed="msi"}'] == 1
+    assert state.values['feed_last_success_timestamp_seconds{feed="msi"}'] == 0
+    assert main.MSI_DISPLAYS not in feeds.fetched
 
 
 def test_stale_msi_signs_are_withdrawn(feeds):
@@ -222,24 +370,33 @@ def test_healthz_reports_a_stalled_loop():
 
 
 def test_an_old_feed_served_as_new_is_not_live_traffic(tmp_path, feeds):
-    xml = (FIXTURES / "travel_times.xml").read_text()
-    first = xml.index("<", xml.index("?>") + 2)
-    end_of_root = xml.index(">", first) + 1
-
-    def with_time(time: str) -> bytes:
-        stamped = f"{xml[:end_of_root]}<publicationTime>{time}</publicationTime>{xml[end_of_root:]}"
-        return gzip.compress(stamped.encode())
-
     state = main.State()
     importer, tar = _importer(tmp_path, state, closures=False)
-    feeds.files[TRAVEL_TIMES] = with_time(main.datetime.now(main.UTC).isoformat())
+    feeds.files[TRAVEL_TIMES] = _stamped("travel_times.xml", _ago(0))
     importer.cycle()
     assert "travel_times_published_timestamp_seconds" in state.values
+    assert tar.records
 
-    feeds.files[TRAVEL_TIMES] = with_time("2026-01-01T00:00:00.123456789Z")
-    with pytest.raises(ValueError, match="published"):
-        importer.cycle()
+    feeds.files[TRAVEL_TIMES] = _stamped("travel_times.xml", "2026-01-01T00:00:00.123456789Z")
+    importer.cycle()
     assert state.values['feed_failures_total{feed="travel_times"}'] == 1
+    # Counted from the last file that was live.
+    importer.travel_times_fetched -= importer.stale_seconds + 1
+    importer.cycle()
+    assert tar.records == {}
+
+
+def test_stale_counts_from_when_the_travel_times_were_published(tmp_path, feeds):
+    state = main.State()
+    importer, tar = _importer(tmp_path, state, closures=False)
+    feeds.files[TRAVEL_TIMES] = _stamped("travel_times.xml", _ago(importer.stale_seconds - 60))
+    importer.cycle()
+    assert tar.records
+
+    feeds.files[TRAVEL_TIMES] = OSError("503")
+    importer.travel_times_fetched -= 120
+    importer.cycle()
+    assert tar.records == {}
 
 
 def test_a_site_valhalla_did_not_answer_for_is_matched_next_cycle(tmp_path, feeds):
@@ -262,6 +419,56 @@ def test_a_site_valhalla_did_not_answer_for_is_matched_next_cycle(tmp_path, feed
     assert importer.sites_pending == {}
     # Without the 100 MB configuration a second time.
     assert feeds.fetched.count(SITES) == 1
+
+
+def test_a_silent_client_does_not_hold_its_thread(monkeypatch):
+    monkeypatch.setattr(main, "CLIENT_TIMEOUT_SECONDS", 0.2)
+    server = main.start_metrics(main.State(), 0)
+    try:
+        with socket.create_connection(("::1", server.server_address[1]), timeout=5) as client:
+            # Nothing is sent: the server hangs up by itself.
+            assert client.recv(1) == b""
+    finally:
+        server.shutdown()
+
+
+def test_sigterm_stops_the_importer():
+    # As process 1 in a container an unhandled SIGTERM would be ignored.
+    code = (
+        "import time; from homemaps_traffic import main; "
+        "main.stop_on_sigterm(); print('ready', flush=True); time.sleep(30)"
+    )
+    process = subprocess.Popen(
+        [sys.executable, "-c", code], stdout=subprocess.PIPE, env={"PYTHONPATH": SOURCE}
+    )
+    try:
+        assert process.stdout.readline() == b"ready\n"
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=10) == 0
+    finally:
+        process.kill()
+        process.stdout.close()
+
+
+def test_a_sign_of_life_halfway_keeps_the_window():
+    state = main.State()
+    state.beat("cycle")  # not watched yet: nothing to keep alive
+    assert state.watched == {}
+    state.beat("cycle", 60)
+    state.watched["cycle"] = (main.time.monotonic() - 61, 60)
+    assert state.stalled() == ["cycle"]
+    state.beat("cycle")
+    assert state.stalled() == []
+    assert state.watched["cycle"][1] == 60
+
+
+def test_a_long_match_reports_that_the_cycle_is_alive(tmp_path, feeds, monkeypatch):
+    monkeypatch.setattr(matcher, "SAVE_EVERY", 1)
+    state = main.State()
+    importer, _ = _importer(tmp_path, state)
+    state.watched["cycle"] = (main.time.monotonic() - 61, 60)
+    importer.cycle()
+    assert state.stalled() == []
 
 
 def test_empty_settings_count_as_not_set():

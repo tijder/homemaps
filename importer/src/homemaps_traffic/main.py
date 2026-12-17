@@ -15,7 +15,7 @@ Settings come from the environment (the chart sets them):
   MSI_SECONDS        how often the MSI signs         (60; 0 = never)
   BRIDGES            "false" turns open bridges off  (true)
   METRICS_PORT       /metrics, /healthz and the layers (9100)
-  STALE_SECONDS      without a good cycle for this long: traffic is cleared
+  STALE_SECONDS      travel times (or closures) older than this are cleared
                      (three intervals, at least 900)
 """
 
@@ -23,10 +23,12 @@ import http.client
 import io
 import logging
 import os
+import signal
 import struct
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 import zipfile
 import zlib
@@ -64,6 +66,16 @@ MAX_KPH = 160  # above that it is a measurement error, not a car
 # site with a single point, a version NDW has not published yet): only then
 # is the configuration fetched again for them.
 SITES_RETRY_SECONDS = 3600
+# NDW makes the closures feed every minute too, but a closure lasts hours or
+# days: an old file is still mostly right, and dropping the closures is worse
+# than using it. Only when it is this old does it count as not arrived.
+CLOSURES_STALE_SECONDS = 6 * 3600
+# A connection that drops once must not cost a whole cycle: one more attempt,
+# this much later.
+FETCH_RETRY_SECONDS = 2
+# A client of /metrics and the layers that connects and then says nothing
+# would otherwise hold its thread forever.
+CLIENT_TIMEOUT_SECONDS = 30
 # What fetching and reading a feed can raise: no connection, a connection that
 # drops halfway (IncompleteRead), a truncated gzip, XML that is cut off.
 FEED_ERRORS = (OSError, ValueError, ParseError, EOFError, zlib.error, http.client.HTTPException)
@@ -197,10 +209,15 @@ class State:
             else:
                 self.values[failures] += 1
 
-    def beat(self, name: str, quiet_seconds: float) -> None:
+    def beat(self, name: str, quiet_seconds: float | None = None) -> None:
         """A loop reports that it is still running; /healthz fails once it has
-        been quiet for longer than [quiet_seconds]."""
+        been quiet for longer than [quiet_seconds]. Without it: a sign of life
+        halfway, how long it may stay quiet remains what the loop said."""
         with self.lock:
+            if quiet_seconds is None:
+                if name not in self.watched:
+                    return
+                quiet_seconds = self.watched[name][1]
             self.watched[name] = (time.monotonic(), quiet_seconds)
 
     def stalled(self) -> list[str]:
@@ -240,6 +257,8 @@ class _Server(ThreadingHTTPServer):
 
 def start_metrics(state: State, port: int) -> _Server:
     class Handler(BaseHTTPRequestHandler):
+        timeout = CLIENT_TIMEOUT_SECONDS
+
         def do_GET(self):
             path = self.path.split("?")[0]
             if path == "/traffic.geojson":
@@ -304,9 +323,20 @@ def start_metrics(state: State, port: int) -> _Server:
 
 
 def fetch(url: str) -> io.BytesIO:
+    """Tried twice (see `FETCH_RETRY_SECONDS`). Not after a 4xx: a feed that NDW
+    renamed is not there a moment later either."""
     request = urllib.request.Request(url, headers={"User-Agent": "homemaps-traffic"})
-    with urllib.request.urlopen(request, timeout=120) as response:
-        return io.BytesIO(response.read())
+    for attempt in (1, 2):
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                return io.BytesIO(response.read())
+        except (OSError, http.client.HTTPException) as error:
+            gone = isinstance(error, urllib.error.HTTPError) and error.code < 500
+            if attempt == 2 or gone:
+                raise
+            log.info("%s: %s; trying once more", url.rsplit("/", 1)[-1], error)
+            time.sleep(FETCH_RETRY_SECONDS)
+    raise AssertionError("unreachable")
 
 
 class Importer:
@@ -345,6 +375,11 @@ class Importer:
         # good cycle for this long, an hour-old jam is worse than no data.
         self.stale_seconds = stale_seconds
         self.tar_written = self.layer_set = time.time()
+        # The travel times of the last good fetch, for when the next one fails.
+        self.travel_times: list[datex3.TravelTime] = []
+        self.travel_times_fetched = 0.0
+        # Feeds that came without a publicationTime, to say so only once.
+        self.unstamped: set[str] = set()
         # The measures of the last good fetch, for when the next one fails.
         self.measures: list[datex3.Measure] = []
         self.measures_fetched = 0.0
@@ -356,6 +391,56 @@ class Importer:
         # What a previous instance wrote is unknown, so clear everything first.
         tar.clear_all()
 
+    def _alive(self) -> None:
+        """A sign of life from halfway through a long match."""
+        self.state.beat("cycle")
+
+    def _published(self, name: str, header: dict[str, str], max_age: float) -> float:
+        """When NDW made the feed (now, if it does not say). Raises if that is
+        longer than [max_age] ago: an old file served with a 200 has not
+        arrived, whatever the fetch says. Without a publicationTime there is
+        nothing to check; that shows in the log and in
+        `feed_publication_time_missing`."""
+        published = datex3.published(header)
+        missing = f'feed_publication_time_missing{{feed="{name}"}}'
+        if published is None:
+            if name not in self.unstamped:
+                self.unstamped.add(name)
+                log.warning("%s: no publicationTime in the feed, its age is not checked", name)
+            self.state.set(**{missing: 1})
+            return time.time()
+        self.unstamped.discard(name)
+        self.state.set(**{missing: 0, f"{name}_published_timestamp_seconds": published.timestamp()})
+        age = (datetime.now(UTC) - published).total_seconds()
+        if age > max_age:
+            raise ValueError(f"{name} was published {age:.0f} s ago")
+        return min(time.time(), published.timestamp())
+
+    def _travel_times(self) -> list[datex3.TravelTime]:
+        """The travel times of this minute. If the feed fails, those of the last
+        good fetch stay until they are stale; after that there are no speeds
+        (the cycle then clears them from traffic.tar), but the closures and
+        the rest of the layer go on. NDW makes this feed every minute: a file
+        that is older than stale is not live traffic either."""
+        try:
+            feed = datex3.open_feed(fetch(f"{self.ndw}/reistijden_meetgegevens.xml.gz"))
+            header: dict[str, str] = {}
+            travel_times = list(datex3.read_travel_times(feed, header))
+            # Stale counts from when NDW measured, not from when we fetched.
+            self.travel_times_fetched = self._published("travel_times", header, self.stale_seconds)
+            self.travel_times = travel_times
+            self.state.feed("travel_times", True)
+        except FEED_ERRORS as error:
+            self.state.feed("travel_times", False)
+            if time.time() - self.travel_times_fetched > self.stale_seconds:
+                self.travel_times = []
+            log.warning(
+                "travel times not fetched, %d earlier measurements stay: %s",
+                len(self.travel_times),
+                error,
+            )
+        return self.travel_times
+
     def _refresh_sites(self, needed: set[str]) -> None:
         """The configuration is 100 MB; only fetch it when the measurements point
         to a site (version) that is not in the cache yet."""
@@ -366,7 +451,7 @@ class Importer:
         # after a new tileset): again, without fetching the configuration.
         again = {key: points for key, points in self.sites_pending.items() if key in unknown}
         if again:
-            if self.sites.fill(self.valhalla, again, prune=False):
+            if self.sites.fill(self.valhalla, again, prune=False, alive=self._alive):
                 self.sites.save()
             self.sites_pending = {
                 key: points for key, points in again.items() if key not in self.sites.matches
@@ -388,7 +473,7 @@ class Importer:
             log.warning("measurement sites not fetched: %s", error)
             return
         self.state.feed("measurement_sites", True)
-        if self.sites.fill(self.valhalla, items):
+        if self.sites.fill(self.valhalla, items, alive=self._alive):
             self.sites.save()
         self.sites_fetched = time.time()
         self.sites_pending = {
@@ -399,7 +484,8 @@ class Importer:
 
     def _planning(self) -> None:
         """Once an hour: the planning feed (18 MB) for "leave later". It changes
-        slowly, and a failed attempt keeps the previous one."""
+        slowly, and a failed attempt keeps the previous one and is repeated the
+        next cycle: its temporary maximum speeds only reach two hours ahead."""
         if not self.planning_seconds or time.time() - self.planning_fetched < self.planning_seconds:
             return
         self.planning_fetched = time.time()
@@ -418,6 +504,7 @@ class Importer:
                 )
         except FEED_ERRORS as error:
             self.state.feed("planning", False)
+            self.planning_fetched = 0.0
             log.warning("planning feed not fetched: %s", error)
             return
         self.state.feed("planning", True)
@@ -446,7 +533,7 @@ class Importer:
         for limit in valid:
             items[limit.key] = limit.points
             items[limit.key + "#reverse"] = limit.points[::-1]
-        if self.speed_limits.fill(self.valhalla, items):
+        if self.speed_limits.fill(self.valhalla, items, alive=self._alive):
             self.speed_limits.save()
         placed = place_speed_limits(valid, self.speed_limits.matches)
         self.state.set(
@@ -499,7 +586,10 @@ class Importer:
             feed = datex3.open_feed(
                 fetch(f"{self.ndw}/tijdelijke_verkeersmaatregelen_afsluitingen.xml.gz")
             )
-            self.measures = list(datex3.read_measures(feed))
+            header: dict[str, str] = {}
+            measures = list(datex3.read_measures(feed, header=header))
+            self._published("closures", header, CLOSURES_STALE_SECONDS)
+            self.measures = measures
             self.measures_fetched = time.time()
             self.state.feed("closures", True)
         except FEED_ERRORS as error:
@@ -514,7 +604,8 @@ class Importer:
         return self.measures
 
     def expire(self) -> None:
-        """After a failed cycle: whatever has not been refreshed for too long is
+        """After a cycle that broke off (a failing feed does not do that; a full
+        disk or a bug does): whatever has not been refreshed for too long is
         taken away again. Valhalla would otherwise keep routing around the jams
         of the last good cycle forever, and the app would keep showing them."""
         now = time.time()
@@ -529,22 +620,7 @@ class Importer:
     def cycle(self) -> None:
         start = time.time()
         self._osm()
-        try:
-            feed = datex3.open_feed(fetch(f"{self.ndw}/reistijden_meetgegevens.xml.gz"))
-            header: dict[str, str] = {}
-            travel_times = list(datex3.read_travel_times(feed, header))
-            published = datex3.published(header)
-            if published is not None:
-                self.state.set(travel_times_published_timestamp_seconds=published.timestamp())
-                age = (datetime.now(UTC) - published).total_seconds()
-                # NDW makes this feed every minute. An old file served with a
-                # 200 is not live traffic, whatever the fetch says.
-                if age > self.stale_seconds:
-                    raise ValueError(f"the travel times were published {age:.0f} s ago")
-        except FEED_ERRORS:
-            self.state.feed("travel_times", False)
-            raise
-        self.state.feed("travel_times", True)
+        travel_times = self._travel_times()
         self._refresh_sites({travel_time.key for travel_time in travel_times})
         records = compute_speeds(travel_times, self.sites.matches)
         speeds = len(records)
@@ -558,15 +634,17 @@ class Importer:
             for closure in active:
                 items[closure.key] = closure.points
                 items[closure.key + "#reverse"] = closure.points[::-1]
-            if self.closures.fill(self.valhalla, items):
+            if self.closures.fill(self.valhalla, items, alive=self._alive):
                 self.closures.save()
             closed = compute_closures(active, self.closures.matches)
             records.update(closed)  # closed wins over a measured speed
 
-        self._planning()
         written, cleared, unknown = self.tar.update(records, self.written)
         self.written = set(records)
         self.tar_written = time.time()
+
+        # Only after writing: Valhalla does not wait for a feed it never sees.
+        self._planning()
 
         features = maplayer.measures(measures) + maplayer.slow_segments(
             travel_times, self.sites.matches
@@ -634,7 +712,9 @@ class MsiSigns:
         # A sign that showed 50 ten minutes ago says nothing about now.
         self.stale_seconds = max(5 * seconds, 300)
 
-    def refresh(self) -> None:
+    def refresh(self) -> bool:
+        """Whether the signs were fetched: without locations there is nothing
+        to lay them on, and then they are not asked for."""
         if not self.locations or time.time() - self.locations_fetched > MSI_LOCATIONS_SECONDS:
             try:
                 self.locations = msi.read_locations(fetch(f"{self.ndw}/{MSI_LOCATIONS}"))
@@ -652,7 +732,7 @@ class MsiSigns:
                 self.state.feed("msi_locations", False)
                 log.warning("MSI sign locations not fetched: %s", error)
                 if not self.locations:
-                    return
+                    return False
         displays = msi.read_displays(datex3.open_feed(fetch(f"{self.ndw}/{MSI_DISPLAYS}")))
         gantries = msi.gantries(self.locations, displays)
         self.state.set_part("msi", maplayer.msi(gantries))
@@ -661,11 +741,11 @@ class MsiSigns:
             msi_gantries=len(gantries),
             msi_timestamp_seconds=time.time(),
         )
+        return True
 
     def once(self) -> None:
         try:
-            self.refresh()
-            self.state.feed("msi", True)
+            self.state.feed("msi", self.refresh())
         except FEED_ERRORS as error:
             self.state.feed("msi", False)
             log.warning("MSI signs not fetched: %s", error)
@@ -677,7 +757,7 @@ class MsiSigns:
 
     def loop(self) -> None:
         while True:
-            # Two fetches of two minutes each at most, plus some slack.
+            # Two fetches, each tried twice and two minutes at most, plus slack.
             self.state.beat("msi", 3 * self.seconds + 600)
             self.once()
             time.sleep(self.seconds)
@@ -694,7 +774,16 @@ def _switch(env, name: str) -> bool:
     return (env.get(name) or "true").lower() != "false"
 
 
+def stop_on_sigterm() -> None:
+    """The importer is process 1 in its container, and for that one the kernel
+    ignores a SIGTERM nobody handles: the pod would hang for the whole grace
+    period on every restart. Nothing needs tidying up: the next start clears
+    traffic.tar, and a half-written cache is a `.part` next to the real one."""
+    signal.signal(signal.SIGTERM, lambda *_: os._exit(0))
+
+
 def main() -> None:
+    stop_on_sigterm()
     logging.basicConfig(
         level=os.environ.get("LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(message)s",

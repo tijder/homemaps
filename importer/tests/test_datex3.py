@@ -51,6 +51,18 @@ def test_time_with_nanoseconds():
     )
 
 
+def test_time_with_an_offset():
+    # The digits of the zone are not fractions of a second.
+    assert datex3._time("2026-07-01T10:00:00.123+02:00") == datetime(
+        2026, 7, 1, 8, 0, 0, 123000, tzinfo=UTC
+    )
+    assert datex3._time("2026-07-01T10:00:00.057252991+02:00") == datetime(
+        2026, 7, 1, 8, 0, 0, 57252, tzinfo=UTC
+    )
+    assert datex3._time("2026-07-01T10:00:00") == datetime(2026, 7, 1, 10, tzinfo=UTC)
+    assert datex3._time(" ") is None
+
+
 def test_measures_for_the_map():
     midday = datetime(2026, 9, 21, 12, 0, tzinfo=UTC)
     with open(FIXTURES / "closures.xml", "rb") as stream:

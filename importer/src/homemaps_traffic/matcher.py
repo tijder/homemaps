@@ -16,7 +16,7 @@ import math
 import threading
 import urllib.error
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +26,9 @@ from .datex3 import Point
 log = logging.getLogger(__name__)
 
 MAX_LOCATIONS = 20
+# While matching, the cache is saved after every this many: the first match on
+# a new tileset is 67,000 segments, and a restart halfway must not start over.
+SAVE_EVERY = 5000
 
 
 @dataclass(frozen=True)
@@ -318,8 +321,13 @@ class MatchCache:
             },
         }
         temporary = self.path.with_suffix(".part")
-        temporary.write_text(json.dumps(data, separators=(",", ":")))
-        temporary.rename(self.path)
+        try:
+            temporary.write_text(json.dumps(data, separators=(",", ":")))
+            temporary.rename(self.path)
+        except OSError as error:
+            # A full volume (the tileset build shares it) costs the cache, and
+            # with it a rematch after the next restart; not the cycle.
+            log.warning("%s not saved: %s", self.path.name, error)
 
     def fill(
         self,
@@ -327,9 +335,13 @@ class MatchCache:
         items: dict[str, tuple[Point, ...]],
         threads: int = 8,
         prune: bool = True,
+        alive: Callable[[], None] | None = None,
     ) -> int:
         """Matches what is still missing and removes what no longer exists.
-        Without `prune` nothing is removed: `items` is then only a part."""
+        Without `prune` nothing is removed: `items` is then only a part.
+        Along the way the cache is saved and `alive` is called (see
+        `SAVE_EVERY`): matching may take longer than the loop is allowed to
+        stay quiet."""
         if prune:
             for key in self.matches.keys() - items.keys():
                 del self.matches[key]
@@ -352,8 +364,11 @@ class MatchCache:
                     temporary += 1
                 else:
                     self.matches[key] = match
-                if number % 5000 == 0:
+                if number % SAVE_EVERY == 0:
                     log.info("matched: %d of %d", number, len(missing))
+                    self.save()
+                    if alive:
+                        alive()
         if temporary:
             log.warning("%d of %d not matched due to a temporary error", temporary, len(missing))
         return len(missing)

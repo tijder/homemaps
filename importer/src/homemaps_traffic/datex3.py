@@ -174,15 +174,11 @@ class Closure:
 
 
 def _time(text: str | None) -> datetime | None:
-    if not text:
+    if not text or not text.strip():
         return None
-    # NDW delivers nanoseconds; fromisoformat handles at most six digits.
-    head, _, rest = text.partition(".")
-    if rest:
-        digits = "".join(char for char in rest if char.isdigit())
-        zone = rest[len(digits) :]
-        text = f"{head}.{digits[:6]}{zone}"
-    time = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    # fromisoformat reads "Z", an offset and NDW's nanoseconds (cut off at six
+    # digits) by itself.
+    time = datetime.fromisoformat(text.strip())
     return time if time.tzinfo else time.replace(tzinfo=UTC)
 
 
@@ -250,7 +246,10 @@ def _text(element: Element, name: str) -> str | None:
     return None
 
 
-def read_measures(stream: BinaryIO, now: datetime | None = None) -> Iterator[Measure]:
+def read_measures(
+    stream: BinaryIO, now: datetime | None = None, header: dict[str, str] | None = None
+) -> Iterator[Measure]:
+    """With `header`: see `published`."""
     now = now or datetime.now(UTC)
 
     def read(record: Element):
@@ -279,7 +278,7 @@ def read_measures(stream: BinaryIO, now: datetime | None = None) -> Iterator[Mea
             int(lanes) if lanes and lanes.isdigit() else None,
         )
 
-    return _each(stream, "situationRecord", read)
+    return _each(stream, "situationRecord", read, header)
 
 
 def read_closures(stream: BinaryIO, now: datetime | None = None) -> Iterator[Closure]:

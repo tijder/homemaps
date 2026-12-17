@@ -40,6 +40,11 @@ def _signed(value: int) -> int:
     return (value >> 1) ^ -(value & 1)
 
 
+def _int64(value: int) -> int:
+    """A varint as protobuf's int64: two's complement, not zigzag."""
+    return value - (1 << 64) if value >= 1 << 63 else value
+
+
 def _deltas(data: bytes) -> list[int]:
     out, total = [], 0
     for value in _packed(data):
@@ -63,9 +68,9 @@ class _Block:
             elif number == 17:
                 granularity = value
             elif number == 19:
-                lat_offset = _signed(value)
+                lat_offset = _int64(value)
             elif number == 20:
-                lon_offset = _signed(value)
+                lon_offset = _int64(value)
         self._scale = granularity
         self._offsets = (lon_offset, lat_offset)
 
