@@ -1662,6 +1662,12 @@ abstract class AppLocalizations {
   /// **'Closures, road works and traffic jams on the map'**
   String get trafficOnMapHelp;
 
+  /// No description provided for @trafficSpeedsUnknown.
+  ///
+  /// In en, this message translates to:
+  /// **'No current speeds: traffic jams are not on the map.'**
+  String get trafficSpeedsUnknown;
+
   /// No description provided for @transport.
   ///
   /// In en, this message translates to:

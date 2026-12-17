@@ -223,12 +223,15 @@ def planned_closures(items: Iterable[PlannedClosure]) -> list[dict]:
     return out
 
 
-def geojson(features: list[dict]) -> tuple[bytes, bytes]:
-    """The layer, plain and gzip: nginx does not compress a proxied response itself."""
+def geojson(features: list[dict], speeds: bool = True) -> tuple[bytes, bytes]:
+    """The layer, plain and gzip: nginx does not compress a proxied response itself.
+    [speeds] says whether the travel times are current: without them there are
+    no jams in the layer, which is not the same as no jams on the road. A
+    foreign member next to the features; a reader that does not know it skips it."""
     # An ascending id per feature: MapLibre reports a tap with the id.
     for number, feature in enumerate(features):
         feature["id"] = number
-    return compress({"type": "FeatureCollection", "features": features})
+    return compress({"type": "FeatureCollection", "speeds": speeds, "features": features})
 
 
 def compress(content) -> tuple[bytes, bytes]:

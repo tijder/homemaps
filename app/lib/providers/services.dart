@@ -168,6 +168,13 @@ final trafficProvider = FutureProvider<Map<String, dynamic>?>((ref) async {
   return ref.watch(trafficLayerProvider.future);
 });
 
+/// Whether the jams in [layer] are current. The importer says `"speeds": false`
+/// when it has no travel times: the layer then still has the closures and the
+/// incidents, but an empty road is not a free one. An older importer does not
+/// say it; then it is as before.
+bool trafficSpeedsKnown(Map<String, dynamic>? layer) =>
+    layer?['speeds'] != false;
+
 /// The night version of a map style (see [nightStyle]), as JSON for
 /// MapLibre. Fetched and converted once per style.
 final nightStyleProvider = FutureProvider.family<String, String>((

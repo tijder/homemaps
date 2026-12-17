@@ -1013,6 +1013,10 @@ class AppLocalizationsEn extends AppLocalizations {
       'Closures, road works and traffic jams on the map';
 
   @override
+  String get trafficSpeedsUnknown =>
+      'No current speeds: traffic jams are not on the map.';
+
+  @override
   String get transport => 'Transport';
 
   @override

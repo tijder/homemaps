@@ -165,6 +165,8 @@ class State:
         self.values: dict[str, float] = {}
         self.layer: tuple[bytes, bytes] | None = None  # (plain, gzip)
         self.parts: dict[str, list[dict]] = {}
+        # Whether the cycle had current travel times; goes into the layer.
+        self.speeds = True
         self.planned: tuple[bytes, bytes] | None = None
         self.conditional_speeds: tuple[bytes, bytes] | None = None
         self.enforcement: tuple[bytes, bytes] | None = None
@@ -175,15 +177,20 @@ class State:
         # The layer is only available once the cycle is there: that is the core
         # (closures, jams).
         self.layer = (
-            maplayer.geojson([feature for part in self.parts.values() for feature in part])
+            maplayer.geojson(
+                [feature for part in self.parts.values() for feature in part], self.speeds
+            )
             if "cycle" in self.parts
             else None
         )
 
-    def set_part(self, name: str, features: list[dict]) -> None:
-        """The part [name] of the traffic layer."""
+    def set_part(self, name: str, features: list[dict], speeds: bool | None = None) -> None:
+        """The part [name] of the traffic layer. The cycle also says whether
+        its travel times are current ([speeds])."""
         with self.lock:
             self.parts[name] = features
+            if speeds is not None:
+                self.speeds = speeds
             self._assemble()
 
     def drop_part(self, name: str) -> bool:
@@ -378,6 +385,8 @@ class Importer:
         # The travel times of the last good fetch, for when the next one fails.
         self.travel_times: list[datex3.TravelTime] = []
         self.travel_times_fetched = 0.0
+        # False once they went stale: the layer then says the speeds are unknown.
+        self.speeds_current = False
         # Feeds that came without a publicationTime, to say so only once.
         self.unstamped: set[str] = set()
         # The measures of the last good fetch, for when the next one fails.
@@ -419,8 +428,9 @@ class Importer:
     def _travel_times(self) -> list[datex3.TravelTime]:
         """The travel times of this minute. If the feed fails, those of the last
         good fetch stay until they are stale; after that there are no speeds
-        (the cycle then clears them from traffic.tar), but the closures and
-        the rest of the layer go on. NDW makes this feed every minute: a file
+        (the cycle then clears them from traffic.tar, and the layer says so
+        with `"speeds": false`), but the closures and the rest of the layer go
+        on. NDW makes this feed every minute: a file
         that is older than stale is not live traffic either."""
         try:
             feed = datex3.open_feed(fetch(f"{self.ndw}/reistijden_meetgegevens.xml.gz"))
@@ -429,11 +439,13 @@ class Importer:
             # Stale counts from when NDW measured, not from when we fetched.
             self.travel_times_fetched = self._published("travel_times", header, self.stale_seconds)
             self.travel_times = travel_times
+            self.speeds_current = True
             self.state.feed("travel_times", True)
         except FEED_ERRORS as error:
             self.state.feed("travel_times", False)
             if time.time() - self.travel_times_fetched > self.stale_seconds:
                 self.travel_times = []
+                self.speeds_current = False
             log.warning(
                 "travel times not fetched, %d earlier measurements stay: %s",
                 len(self.travel_times),
@@ -674,7 +686,7 @@ class Importer:
             except FEED_ERRORS as error:
                 self.state.feed("bridges", False)
                 log.warning("current situation not fetched: %s", error)
-        self.state.set_part("cycle", features)
+        self.state.set_part("cycle", features, speeds=self.speeds_current)
         self.layer_set = time.time()
         matched = sum(1 for match in self.sites.matches.values() if match)
         self.state.set(

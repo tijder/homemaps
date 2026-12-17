@@ -800,6 +800,28 @@ class _MapScreenState extends ConsumerState<MapScreen> {
               ),
             ),
           );
+    // The traffic layer is there but without speeds: say so, a map without
+    // jams would otherwise read as free roads. Only where jams are drawn.
+    final speedsUnknown =
+        serverDown != null ||
+            planner.routeMode ||
+            _typing ||
+            settings.profile != Profile.car ||
+            trafficSpeedsKnown(ref.watch(trafficProvider).value)
+        ? null
+        : SafeArea(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: EdgeInsets.only(
+                  left: wide ? _panelWidth + 12 : 12,
+                  top: wide ? 12 : 84,
+                  right: 72,
+                ),
+                child: PointerInterceptor(child: const TrafficSpeedsUnknown()),
+              ),
+            ),
+          );
     final notification = _incident == null
         ? null
         : _incidentOverlay(context, _incident!.position, _incident!.info);
@@ -926,6 +948,7 @@ class _MapScreenState extends ConsumerState<MapScreen> {
                 ),
               ),
             ?serverDown,
+            ?speedsUnknown,
             ?notification,
             ?menu,
           ],

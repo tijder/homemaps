@@ -78,6 +78,12 @@ def test_geojson_with_ids_and_gzip():
     assert data["type"] == "FeatureCollection"
     assert data["features"][0]["id"] == 0
     assert data["features"][0]["properties"]["whole_road"] is True
+    assert data["speeds"] is True
+
+
+def test_geojson_says_when_the_speeds_are_unknown():
+    data = json.loads(maplayer.geojson([], speeds=False)[0])
+    assert data == {"type": "FeatureCollection", "speeds": False, "features": []}
 
 
 def test_incidents_as_points():

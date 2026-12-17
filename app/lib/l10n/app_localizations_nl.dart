@@ -1014,6 +1014,10 @@ class AppLocalizationsNl extends AppLocalizations {
       'Afsluitingen, werk op de weg en files op de kaart';
 
   @override
+  String get trafficSpeedsUnknown =>
+      'Geen actuele snelheden: files staan niet op de kaart.';
+
+  @override
   String get transport => 'Vervoer';
 
   @override

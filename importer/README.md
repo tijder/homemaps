@@ -80,7 +80,10 @@ simply down. What happens then:
   `STALE_SECONDS` (three intervals, at least 15 minutes); after that the speeds
   are cleared from `traffic.tar` and the jams leave the map layer. Valhalla has
   no expiry of its own, so without this an old jam would stay in every route.
-  The closures and the rest of the layer go on.
+  The closures and the rest of the layer go on. The layer then carries
+  `"speeds": false` next to its features (otherwise `true`), so the app can
+  say that the speeds are unknown instead of showing a map without jams; an
+  app that does not know the member ignores it.
   The same goes for a file that arrives but was published longer ago than
   that: NDW makes this feed every minute, and an old file served with a 200
   is not live traffic.

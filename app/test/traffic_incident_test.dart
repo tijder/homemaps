@@ -1,8 +1,9 @@
-import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:homemaps/l10n/app_localizations.dart';
+import 'package:homemaps/providers/services.dart';
 import 'package:homemaps/widgets/traffic_incident.dart';
 import 'package:intl/date_symbol_data_local.dart';
+import 'package:material_ui/material_ui.dart';
 
 void main() {
   final l = lookupAppLocalizations(const Locale('nl'));
@@ -59,5 +60,34 @@ void main() {
     expect(text({'kind': 'red_light'}).$1, 'Roodlichtcamera');
     expect(text({'kind': 'section_start'}).$1, 'Begin trajectcontrole');
     expect(text({'kind': 'section_end'}).$1, 'Einde trajectcontrole');
+  });
+
+  test(
+    'the layer says when it has no speeds; an old importer says nothing',
+    () {
+      expect(
+        trafficSpeedsKnown({'type': 'FeatureCollection', 'features': []}),
+        true,
+      );
+      expect(trafficSpeedsKnown({'speeds': true, 'features': []}), true);
+      expect(trafficSpeedsKnown({'speeds': false, 'features': []}), false);
+      // No layer at all (off, or not fetched yet) is not this notice.
+      expect(trafficSpeedsKnown(null), true);
+    },
+  );
+
+  testWidgets('the notice that the jams are missing', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        locale: Locale('nl'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: TrafficSpeedsUnknown()),
+      ),
+    );
+    expect(
+      find.text('Geen actuele snelheden: files staan niet op de kaart.'),
+      findsOneWidget,
+    );
   });
 }

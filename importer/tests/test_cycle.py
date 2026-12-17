@@ -4,6 +4,7 @@ withdrawn, and that the loop goes on."""
 import gzip
 import http.client
 import io
+import json
 import signal
 import socket
 import subprocess
@@ -157,18 +158,34 @@ def test_travel_times_down_keeps_closures_and_the_layer(tmp_path, feeds):
     importer.cycle()
     assert state.values['feed_failures_total{feed="travel_times"}'] == 1
     assert tar.records == before
+    assert json.loads(state.layer[0])["speeds"] is True
 
-    # Once those are stale the speeds go; the closures and the layer stay.
+    # Once those are stale the speeds go; the closures and the layer stay, and
+    # the layer says that it has no speeds (no jams drawn is not no jams).
     importer.travel_times_fetched -= importer.stale_seconds + 1
     importer.cycle()
     assert tar.records.keys() == closed
     assert b'"closed"' in state.layer[0]
+    assert json.loads(state.layer[0])["speeds"] is False
     assert state.values['feed_failures_total{feed="travel_times"}'] == 2
+
+    # The MSI signs reassemble the layer; that does not bring the speeds back.
+    state.set_part("msi", [])
+    assert json.loads(state.layer[0])["speeds"] is False
 
     # And back once the feed is.
     feeds.files[TRAVEL_TIMES] = _gzip("travel_times.xml")
     importer.cycle()
     assert tar.records == before
+    assert json.loads(state.layer[0])["speeds"] is True
+
+
+def test_travel_times_down_from_the_start_says_so(tmp_path, feeds):
+    feeds.files[TRAVEL_TIMES] = OSError("503")
+    state = main.State()
+    importer, _ = _importer(tmp_path, state)
+    importer.cycle()
+    assert json.loads(state.layer[0])["speeds"] is False
 
 
 def test_a_cycle_that_breaks_off_leaves_no_stale_traffic(tmp_path, feeds, monkeypatch):

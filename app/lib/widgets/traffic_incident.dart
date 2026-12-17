@@ -120,3 +120,35 @@ class TrafficIncident extends StatelessWidget {
     );
   }
 }
+
+/// On the map when the traffic layer has no speeds (see [trafficSpeedsKnown]):
+/// the closures are drawn, the jams are not.
+class TrafficSpeedsUnknown extends StatelessWidget {
+  const TrafficSpeedsUnknown({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Material(
+      elevation: 4,
+      color: colors.surfaceContainerHigh,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.traffic_outlined, color: colors.onSurfaceVariant),
+            const SizedBox(width: 12),
+            Flexible(
+              child: Text(
+                AppLocalizations.of(context).trafficSpeedsUnknown,
+                style: TextStyle(color: colors.onSurface),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}

@@ -261,6 +261,7 @@
   "themeOnlyMap": "Alleen bij de stijl Kaart; Licht en Donker zijn al een keuze.",
   "layers": "Lagen",
   "trafficOnMapHelp": "Afsluitingen, werk op de weg en files op de kaart",
+  "trafficSpeedsUnknown": "Geen actuele snelheden: files staan niet op de kaart.",
   "transport": "Vervoer",
   "transportHelp": "Waarmee een nieuwe route berekend wordt.",
   "saved": "Opgeslagen",

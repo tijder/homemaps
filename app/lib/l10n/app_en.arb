@@ -627,6 +627,7 @@
   "themeOnlyMap": "Only for the Map style; Light and Dark are already a choice.",
   "layers": "Layers",
   "trafficOnMapHelp": "Closures, road works and traffic jams on the map",
+  "trafficSpeedsUnknown": "No current speeds: traffic jams are not on the map.",
   "transport": "Transport",
   "transportHelp": "Used to calculate a new route.",
   "saved": "Saved",
