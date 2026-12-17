@@ -29,7 +29,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Check the subjects against the convention
@@ -56,20 +56,20 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version-file: app/pubspec.yaml
           cache: true
       - name: Cache pub dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.pub-cache
           # No restore-keys: a cache from an older pubspec.lock can make pub's
           # resolution trip halfway.
           key: pub-${{ runner.os }}-${{ hashFiles('app/pubspec.lock') }}
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: 21
           distribution: zulu
@@ -95,6 +95,29 @@ jobs:
       - name: Tests in the browser (JavaScript)
         run: flutter test --platform chrome test/valhalla_service_test.dart test/search_term_test.dart
 
+      # The car map (android/app/build.gradle.kts) and the self-hosted
+      # maplibre-gl-js (web/maplibre/) each have to be the version this
+      # maplibre_gl was written against; nothing else notices a bump of one
+      # without the other. The iOS job does the same for the Runner package.
+      - name: One MapLibre version (Android, web)
+        run: |
+          locked() { # package -> its version in pubspec.lock
+            awk -v p="  $1:" '$0 == p {f=1} f && /^    version:/ {gsub(/"/, "", $2); print $2; exit}' pubspec.lock
+          }
+          cache="${PUB_CACHE:-$HOME/.pub-cache}/hosted/pub.dev"
+
+          plugin=$(sed -n 's/.*org\.maplibre\.gl:android-sdk-opengl:\([0-9.]*\).*/\1/p' \
+            "$cache/maplibre_gl-$(locked maplibre_gl)/android/build.gradle" | sort -u)
+          car=$(sed -n 's/.*org\.maplibre\.gl:android-sdk-opengl:\([0-9.]*\).*/\1/p' android/app/build.gradle.kts)
+          echo "Android: maplibre_gl $plugin, the car map $car"
+          test "${plugin:-none}" = "$car"
+
+          plugin=$(sed -n "s/^const kMapLibreJsVersion = '\(.*\)';.*/\1/p" \
+            "$cache/maplibre_gl_web-$(locked maplibre_gl_web)/lib/src/js_loader.dart")
+          hosted=$(sed -n '1,5s#.*maplibre-gl-js/blob/v\([0-9.]*\)/LICENSE.*#\1#p' web/maplibre/maplibre-gl.mjs)
+          echo "maplibre-gl-js: maplibre_gl_web $plugin, web/maplibre $hosted"
+          test "${plugin:-none}" = "$hosted"
+
       - name: Build Android
         run: flutter build apk --release
 
@@ -107,18 +130,18 @@ jobs:
       # bundled locally.
       - name: maplibre-gl-js is bundled
         run: |
-          for f in maplibre-gl.mjs maplibre-gl-shared.mjs maplibre-gl-worker.mjs maplibre-gl.css; do
+          for f in maplibre-gl.mjs maplibre-gl-worker.mjs maplibre-gl.css; do
             test -s "build/web/maplibre/$f" || { echo "::error::build/web/maplibre/$f is missing"; exit 1; }
           done
 
       - name: Upload Web Build
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-build
           path: app/build/web/
 
       - name: Upload Android Build
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: android-apk
           path: app/build/app/outputs/flutter-apk/app-release.apk
@@ -133,14 +156,14 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version-file: app/pubspec.yaml
           cache: true
       - name: Cache pub dependencies
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.pub-cache
           # No restore-keys, for the same reason as in the job above.
@@ -168,8 +191,8 @@ jobs:
       run:
         working-directory: importer
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-python@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.15"
       - run: pip install -e '.[dev]'
@@ -187,8 +210,8 @@ jobs:
       run:
         working-directory: website
     steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           cache: npm
@@ -202,8 +225,8 @@ jobs:
     if: ${{ github.event_name == 'pull_request' || !startsWith(github.event.head_commit.message, 'chore(release):') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - run: helm lint chart/homemaps --strict
       - name: Render with the defaults, with everything on, and with the CI region
         run: |
@@ -238,19 +261,19 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download Web build
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-build
           path: app/build/web
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       - name: Install kind
-        uses: helm/kind-action@v1
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           install_only: true
       # For the test of the app in a real browser (ci/e2e/app_browser.py).
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.13"
       - name: Install Playwright
@@ -265,7 +288,7 @@ jobs:
       - id: week
         run: echo "week=$(date -u +%G-%V)" >> "$GITHUB_OUTPUT"
       - id: sources
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ci/.work/sources
           key: e2e-sources-${{ steps.week.outputs.week }}
@@ -281,14 +304,14 @@ jobs:
         run: ci/up.sh
       - name: Screenshots for the App Store
         if: github.ref == 'refs/heads/main'
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-store-screenshots
           path: ci/e2e/output/appstore/
           if-no-files-found: error
       - name: Screenshots of the browser test
         if: always()
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app-browser
           path: ci/e2e/output/
@@ -313,59 +336,72 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Download Web build
-        uses: actions/download-artifact@v8
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-build
           path: app/build/web
       - name: Log in to GitHub Container Registry
-        uses: docker/login-action@v4
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Each image also under a tag of its commit: `main` moves, and the chart
+      # of this run must keep pulling what was built with it.
       - name: Build and push the web image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/web/Dockerfile
           push: true
-          tags: ${{ env.IMAGE_PREFIX }}-web:main
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-web:main
+            ${{ env.IMAGE_PREFIX }}-web:main-${{ github.sha }}
       - name: Build and push the traffic importer image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: importer
           file: importer/Dockerfile
           push: true
-          tags: ${{ env.IMAGE_PREFIX }}-traffic:main
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-traffic:main
+            ${{ env.IMAGE_PREFIX }}-traffic:main-${{ github.sha }}
       # Without the screenshots of a release (those only exist then), but
-      # there: the -main chart points at this tag when website.enabled is set,
+      # there: the -main chart points at this image when website.enabled is set,
       # and a tag that does not exist is a pod that never starts.
       - name: Build and push the website image
-        uses: docker/build-push-action@v7
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: website
           file: website/Dockerfile
           push: true
-          tags: ${{ env.IMAGE_PREFIX }}-website:main
+          tags: |
+            ${{ env.IMAGE_PREFIX }}-website:main
+            ${{ env.IMAGE_PREFIX }}-website:main-${{ github.sha }}
 
   chart-push:
     name: Chart (OCI)
-    needs: [chart, e2e]
+    # After the images: the chart points at the ones of this commit.
+    needs: [chart, e2e, docker]
     runs-on: ubuntu-latest
     if: github.ref == 'refs/heads/main'
     permissions:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v7
-      - uses: azure/setup-helm@v5
-      # A prerelease version per run: the real versions come from release.yml. appVersion
-      # `main` makes the chart pull the images from above.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # A prerelease version per run: the real versions come from release.yml. The
+      # appVersion is the commit's image tag and not `main`: with pullPolicy
+      # IfNotPresent a node that has `main` already would keep running the old one.
       - name: Package and push
         run: |
-          base=$(grep '^version:' chart/homemaps/Chart.yaml | awk '{print $2}')
+          # A prerelease of the *next* patch: main is ahead of the last release, and
+          # <last>-main.N would sort below it, so `--devel` would never pick it.
+          IFS=. read -r major minor patch < <(awk '/^version:/ {print $2}' chart/homemaps/Chart.yaml)
+          base="$major.$minor.$((patch + 1))"
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm package chart/homemaps --version "${base}-main.${{ github.run_number }}" --app-version main -d dist
+          helm package chart/homemaps --version "${base}-main.${{ github.run_number }}" --app-version "main-${{ github.sha }}" -d dist
           helm push dist/homemaps-*.tgz "oci://ghcr.io/${{ github.repository_owner }}/charts"

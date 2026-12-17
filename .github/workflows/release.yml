@@ -5,7 +5,9 @@ name: Release
 #   fix -> patch, feat -> minor, `!` or BREAKING CHANGE -> major.
 on:
   schedule:
-    - cron: "0 4 * * *"
+    # Not on the hour: that is when everyone's schedules queue up and GitHub
+    # starts them hours late.
+    - cron: "17 3 * * *"
   workflow_dispatch:
     inputs:
       bump:
@@ -40,7 +42,7 @@ jobs:
       # The green run of workflow.yml for HEAD: that's where the screenshots come from.
       run: ${{ steps.version.outputs.run }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
       - name: Determine the version
@@ -56,13 +58,21 @@ jobs:
           if ! git log --no-merges --pretty='%s' "$range" | grep -qv '^chore(release):'; then
             echo "no new commits since ${last:-the beginning}"; echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          # Only release what was built green.
+          # Only release what was built green. A red build fails this run, so a
+          # main that blocks its releases shows up as a failed run and a mail; a
+          # build that is still running (or not there yet) waits quietly for the
+          # next run.
           read -r status run < <(gh run list --workflow workflow.yml --branch main --commit "$(git rev-parse HEAD)" \
-                   --json conclusion,databaseId --jq '.[0] | "\(.conclusion) \(.databaseId)"' || true) || true
-          if [ "$status" != "success" ]; then
-            echo "::warning::the build of HEAD is '${status:-unknown}', no release"
-            echo "release=false" >> "$GITHUB_OUTPUT"; exit 0
-          fi
+                   --json conclusion,databaseId --jq '.[0] | "\(.conclusion // "" | if . == "" then "pending" else . end) \(.databaseId)"' || true) || true
+          case "${status:-pending}" in
+            success) ;;
+            failure|timed_out|startup_failure)
+              echo "::error::the build of HEAD ended in '$status' (run $run): nothing is released until main is green"
+              exit 1 ;;
+            *)
+              echo "::warning::the build of HEAD is '${status:-pending}', no release"
+              echo "release=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
           if [ "$BUMP" = auto ]; then
             if echo "$commits" | grep -qE '^[a-z]+(\(.+\))?!:|^BREAKING[ -]CHANGE:'; then BUMP="major"
             elif echo "$commits" | grep -qE '^feat(\(.+\))?:'; then BUMP="minor"
@@ -93,13 +103,13 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version-file: app/pubspec.yaml
           cache: true
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           java-version: 21
           distribution: zulu
@@ -128,11 +138,11 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           cp build/app/outputs/flutter-apk/app-release.apk "$GITHUB_WORKSPACE/out/"
           tar -czf "$GITHUB_WORKSPACE/out/homemaps-web-${{ needs.gate.outputs.version }}.tar.gz" -C build/web .
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-app
           path: out/
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-build
           path: app/build/web/
@@ -150,8 +160,8 @@ jobs:
       run:
         working-directory: app
     steps:
-      - uses: actions/checkout@v7
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           flutter-version-file: app/pubspec.yaml
@@ -223,7 +233,7 @@ jobs:
           mkdir -p "$GITHUB_WORKSPACE/out"
           mv build/ios/ipa/*.ipa "$GITHUB_WORKSPACE/out/homemaps-${{ needs.gate.outputs.version }}.ipa"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-ios
           path: out/
@@ -254,7 +264,7 @@ jobs:
       contents: read
       actions: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Fetch the screenshots
         env:
           GH_TOKEN: ${{ github.token }}
@@ -263,14 +273,15 @@ jobs:
           find screenshots -name '*.png' | sort
           mkdir -p out
           (cd screenshots && zip -qr "../out/homemaps-screenshots-${{ needs.gate.outputs.version }}.zip" .)
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-screenshots
           path: out/
-      - uses: actions/setup-python@v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - run: pip install 'pyjwt[crypto]'
+      # Pinned: the next step holds the App Store Connect key. Renovate bumps it.
+      - run: pip install 'pyjwt[crypto]==2.15.1'
       # Like TestFlight, this may fail: it's Apple, not the release. If no
       # version is ready to be submitted, upload.py creates one.
       - name: To App Store Connect
@@ -291,92 +302,104 @@ jobs:
     env:
       VERSION: ${{ needs.gate.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: web-build
           path: app/build/web
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-app
           path: dist
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-ios
           path: dist
-      - uses: actions/download-artifact@v8
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: release-screenshots
           path: dist
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # The builds took half an hour. If main moved meanwhile, the push of the
-      # version commit at the end is refused -- after the images and the chart
-      # of this version are already public, and the next night would publish
-      # the same version again with other content. So stop here instead.
-      - name: Main has not moved since the gate
+      # A second attempt of this job ("Re-run failed jobs") after the tag was
+      # pushed: images, chart, commit and tag are already there, only the GitHub
+      # Release is missing. Everything that publishes is skipped then.
+      - name: Was this version tagged already?
+        id: tagged
         run: |
-          git fetch --quiet origin main
-          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
-            echo "::error::main moved during the release; nothing published, the next run releases it"
-            exit 1
+          git fetch --quiet --tags origin
+          if ! tag=$(git rev-parse -q --verify "refs/tags/v$VERSION^{commit}"); then
+            echo "done=false" >> "$GITHUB_OUTPUT"; exit 0
           fi
+          # The tag sits on the version commit, whose parent is what was built here.
+          if [ "$(git rev-parse "$tag^")" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::v$VERSION exists, but not on top of this commit"; exit 1
+          fi
+          echo "v$VERSION is tagged already: only the GitHub Release is left"
+          echo "done=true" >> "$GITHUB_OUTPUT"
 
-      # The images go before the tag: a tag without an image is worse than an image
-      # without a tag.
+      # The images are built first and pushed together further down, after the
+      # check that main has not moved: building takes minutes, pushing seconds.
       - id: meta-web
-        uses: docker/metadata-action@v6
+        if: steps.tagged.outputs.done != 'true'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-web
           flavor: latest=true
           tags: |
             type=semver,pattern={{version}},value=${{ env.VERSION }}
             type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }}
-      - uses: docker/build-push-action@v7
+      - if: steps.tagged.outputs.done != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           file: docker/web/Dockerfile
-          push: true
+          load: true
           tags: ${{ steps.meta-web.outputs.tags }}
           labels: ${{ steps.meta-web.outputs.labels }}
       - id: meta-traffic
-        uses: docker/metadata-action@v6
+        if: steps.tagged.outputs.done != 'true'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-traffic
           flavor: latest=true
           tags: |
             type=semver,pattern={{version}},value=${{ env.VERSION }}
             type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }}
-      - uses: docker/build-push-action@v7
+      - if: steps.tagged.outputs.done != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: importer
           file: importer/Dockerfile
-          push: true
+          load: true
           tags: ${{ steps.meta-traffic.outputs.tags }}
           labels: ${{ steps.meta-traffic.outputs.labels }}
-      # The website is only built here: it carries the screenshots of this
-      # release and the version in its download links.
+      # The website of a release carries the screenshots of that release and
+      # the version in its download links.
       - name: Screenshots into the website
+        if: steps.tagged.outputs.done != 'true'
         run: unzip -q "dist/homemaps-screenshots-$VERSION.zip" -d website/static/img/screenshots
       - id: meta-website
-        uses: docker/metadata-action@v6
+        if: steps.tagged.outputs.done != 'true'
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ env.IMAGE_PREFIX }}-website
           flavor: latest=true
           tags: |
             type=semver,pattern={{version}},value=${{ env.VERSION }}
             type=semver,pattern={{major}}.{{minor}},value=${{ env.VERSION }}
-      - uses: docker/build-push-action@v7
+      - if: steps.tagged.outputs.done != 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: website
           file: website/Dockerfile
-          push: true
+          load: true
           build-args: VERSION=${{ env.VERSION }}
           tags: ${{ steps.meta-website.outputs.tags }}
           labels: ${{ steps.meta-website.outputs.labels }}
@@ -389,31 +412,66 @@ jobs:
           sed -i -E "s/^version: .*/version: $VERSION+${{ needs.gate.outputs.build }}/" app/pubspec.yaml
           sed -i -E "s/^version = .*/version = \"$VERSION\"/" importer/pyproject.toml
 
-      - uses: azure/setup-helm@v5
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+      # Also on a second attempt: the package is one of the files of the release.
+      - name: Package the chart
+        run: helm package chart/homemaps -d dist
+
+      # The builds took half an hour. If main moved meanwhile, the push of the
+      # version commit at the end is refused -- after the images and the chart
+      # of this version are already public, and the next night would publish
+      # the same version again with other content. So stop here instead, right
+      # before the first thing that becomes public.
+      - name: Main has not moved since the gate
+        if: steps.tagged.outputs.done != 'true'
+        run: |
+          git fetch --quiet origin main
+          if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+            echo "::error::main moved during the release; nothing published, the next run releases it"
+            exit 1
+          fi
+
+      # The images go before the tag: a tag without an image is worse than an image
+      # without a tag.
+      - name: Push the images
+        if: steps.tagged.outputs.done != 'true'
+        env:
+          TAGS: |
+            ${{ steps.meta-web.outputs.tags }}
+            ${{ steps.meta-traffic.outputs.tags }}
+            ${{ steps.meta-website.outputs.tags }}
+        run: |
+          for tag in $TAGS; do
+            docker push "$tag"
+          done
+
       - name: Chart as OCI to ghcr
+        if: steps.tagged.outputs.done != 'true'
         run: |
           echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
-          helm package chart/homemaps -d dist
           helm push "dist/homemaps-$VERSION.tgz" "oci://ghcr.io/${{ github.repository_owner }}/charts"
 
+      # Everything that is not a feat or a fix lands under Other, also a subject
+      # that doesn't follow the convention: nothing drops out of the notes.
       - name: Release notes from the commits
         run: |
           last=$(git describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true)
           range=${last:+$last..}HEAD
-          section() { # title, pattern
-            lines=$(git log --no-merges --pretty='- %s (%h)' "$range" | grep -E "^- $2" | grep -v 'chore(release)' || true)
-            [ -n "$lines" ] && printf '### %s\n%s\n\n' "$1" "$lines" || true
+          log=$(git log --no-merges --pretty='- %s (%h)' "$range" | grep -v '^- chore(release):' || true)
+          section() { # title, lines
+            [ -n "$2" ] && printf '### %s\n%s\n\n' "$1" "$2" || true
           }
           {
-            section "New" 'feat'
-            section "Fixed" 'fix'
-            section "Other" '(chore|docs|test|refactor|perf|build|ci)'
+            section "New" "$(grep -E '^- feat(\(.+\))?!?: ' <<< "$log" || true)"
+            section "Fixed" "$(grep -E '^- fix(\(.+\))?!?: ' <<< "$log" || true)"
+            section "Other" "$(grep -vE '^- (feat|fix)(\(.+\))?!?: ' <<< "$log" || true)"
             # shellcheck disable=SC2016  # the backticks belong literally in the notes
             printf '### Install\n```\nhelm install homemaps oci://ghcr.io/%s/charts/homemaps --version %s\n```\n' "${{ github.repository_owner }}" "$VERSION"
           } > RELEASE_NOTES.md
           cat RELEASE_NOTES.md
 
       - name: Commit, tag and push
+        if: steps.tagged.outputs.done != 'true'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -423,10 +481,19 @@ jobs:
           # Atomic: the tag must not exist without the commit on main, and vice versa.
           git push --atomic origin HEAD:main "v$VERSION"
 
+      # Can be run again: a release that a failed attempt left behind (a draft,
+      # or one without all its files) is completed instead of created anew.
       - name: GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           mv dist/app-release.apk "dist/homemaps-$VERSION.apk"
-          gh release create "v$VERSION" --title "v$VERSION" --notes-file RELEASE_NOTES.md \
-            "dist/homemaps-$VERSION.apk" "dist/homemaps-$VERSION.ipa" "dist/homemaps-screenshots-$VERSION.zip" "dist/homemaps-web-$VERSION.tar.gz" "dist/homemaps-$VERSION.tgz"
+          files=("dist/homemaps-$VERSION.apk" "dist/homemaps-$VERSION.ipa" "dist/homemaps-screenshots-$VERSION.zip"
+                 "dist/homemaps-web-$VERSION.tar.gz" "dist/homemaps-$VERSION.tgz")
+          if gh release view "v$VERSION" > /dev/null 2>&1; then
+            gh release upload "v$VERSION" --clobber "${files[@]}"
+            gh release edit "v$VERSION" --draft=false --title "v$VERSION" --notes-file RELEASE_NOTES.md
+          else
+            # --verify-tag: never let the API invent the tag on whatever main is by then.
+            gh release create "v$VERSION" --verify-tag --title "v$VERSION" --notes-file RELEASE_NOTES.md "${files[@]}"
+          fi

@@ -6,7 +6,7 @@
   ],
   "customManagers": [
     {
-      "description": "Image tags in the chart values (repository and tag on separate lines)",
+      "description": "Image tags in the chart values, the helper images included (repository and tag on consecutive lines)",
       "customType": "regex",
       "managerFilePatterns": [
         "/^chart/homemaps/values\\.yaml$/"
@@ -17,24 +17,13 @@
       "datasourceTemplate": "docker"
     },
     {
-      "description": "Images written out in the chart templates (init containers, the build jobs, the test)",
-      "customType": "regex",
-      "managerFilePatterns": [
-        "/^chart/homemaps/templates/.+\\.yaml$/"
-      ],
-      "matchStrings": [
-        "image: (?<depName>[a-z][^\\s:{]+):(?<currentValue>[^\\s@]+)"
-      ],
-      "datasourceTemplate": "docker"
-    },
-    {
-      "description": "Playwright for the browser test, pinned in the workflow",
+      "description": "pip packages pinned in the workflows: Playwright for the browser test, pyjwt for the App Store upload",
       "customType": "regex",
       "managerFilePatterns": [
         "/^\\.github/workflows/.+\\.yml$/"
       ],
       "matchStrings": [
-        "pip install (?<depName>playwright)==(?<currentValue>[^\\s]+)"
+        "pip install '?(?<depName>[A-Za-z0-9_-]+)(?:\\[[^\\]]+\\])?==(?<currentValue>[^\\s']+)"
       ],
       "datasourceTemplate": "pypi"
     }
@@ -47,8 +36,16 @@
       ],
       "automerge": false,
       "prBodyNotes": [
-        "Check `kMapLibreJsVersion` in maplibre_gl_web and update `app/web/maplibre/` to exactly that version."
+        "Check `kMapLibreJsVersion` in maplibre_gl_web and update `app/web/maplibre/` to exactly that version.",
+        "Also by hand, to the versions this maplibre_gl brings: `org.maplibre.gl:android-sdk-opengl` in `app/android/app/build.gradle.kts` (its android/build.gradle) and the `maplibre-gl-native-distribution` package in `app/ios/Runner.xcodeproj/project.pbxproj` (its ios/maplibre_gl/Package.swift, which may also raise the minimum iOS version). CI checks all three."
       ]
+    },
+    {
+      "description": "The car map's MapLibre SDK is the one maplibre_gl brings: it moves with that update, never on its own",
+      "matchPackageNames": [
+        "/^org\\.maplibre\\.gl:/"
+      ],
+      "enabled": false
     },
     {
       "description": "Valhalla's major is also the version of the traffic.tar format (importer/src/homemaps_traffic/traffictile.py)",
