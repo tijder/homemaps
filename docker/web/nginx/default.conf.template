@@ -43,6 +43,11 @@ server {
     gzip_types text/javascript application/javascript application/json application/wasm text/css application/x-protobuf;
 
     proxy_http_version 1.1;
+    # The backends are next door. A part that is switched off inside a
+    # component that runs (the importer beside Valhalla) is a Service without
+    # that port: a connection there gets no answer at all, and the default
+    # would keep the app waiting a minute for it.
+    proxy_connect_timeout 5s;
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-Proto $http_x_forwarded_proto;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;

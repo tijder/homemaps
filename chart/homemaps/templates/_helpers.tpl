@@ -108,6 +108,70 @@ spec:
 {{- printf "%s:%s" .image.repository (default .root.Chart.AppVersion .image.tag) }}
 {{- end }}
 
+{{/* Valhalla's start script; a helper because the pod's checksum is taken of it. */}}
+{{- define "homemaps.valhallaStart" -}}
+#!/bin/bash
+set -euo pipefail
+valhalla_build_config \
+  --mjolnir-tile-extract /data/active/tiles.tar \
+  --mjolnir-traffic-extract /data/active/traffic.tar \
+  --mjolnir-timezone /data/active/timezones.sqlite \
+  --mjolnir-admin /data/active/admins.sqlite \
+  --additional-data-elevation /data/elevation > /tmp/valhalla.json
+exec valhalla_service /tmp/valhalla.json {{ .Values.valhalla.threads }}
+{{- end }}
+
+{{/* One of helperImages: (dict "root" . "name" "alpine") */}}
+{{- define "homemaps.helperImage" -}}
+{{- $image := index .root.Values.helperImages .name }}
+{{- printf "%s:%s" $image.repository $image.tag }}
+{{- end }}
+
+{{/*
+What kubectl needs to reach the API, as a volume for the one container that
+uses it: the job pods themselves mount no token (automountServiceAccountToken
+is off), so the containers that fetch and process data from outside never see
+it. The same three files the kubelet would mount, at the same path.
+*/}}
+{{- define "homemaps.apiAccessVolume" -}}
+name: kube-api-access
+projected:
+  defaultMode: 0444
+  sources:
+    - serviceAccountToken: { path: token, expirationSeconds: 3600 }
+    - configMap:
+        name: kube-root-ca.crt
+        items: [{ key: ca.crt, path: ca.crt }]
+    - downwardAPI:
+        items:
+          - { path: namespace, fieldRef: { fieldPath: metadata.namespace } }
+{{- end }}
+
+{{- define "homemaps.apiAccessMount" -}}
+{ name: kube-api-access, mountPath: /var/run/secrets/kubernetes.io/serviceaccount, readOnly: true }
+{{- end }}
+
+{{/*
+The last lines of a build job's swap step. The new files are in place by now,
+so nothing here may fail the job: a retry would repeat hours of building for
+the sake of one API call.
+*/}}
+{{- define "homemaps.restartPod" -}}
+selector=app.kubernetes.io/instance={{ .root.Release.Name }},app.kubernetes.io/component={{ .name }}
+for attempt in 1 2 3 4 5; do
+  if kubectl delete pod -l "$selector" --ignore-not-found; then
+    restarted=1
+    break
+  fi
+  echo "deleting the {{ .name }} pod failed (attempt $attempt)"
+  sleep 15
+done
+if [ -z "${restarted:-}" ]; then
+  echo "the new files are in place, but the {{ .name }} pod still runs on the old ones; restart it by hand:"
+  echo "  kubectl delete pod -l $selector"
+fi
+{{- end }}
+
 {{/* The website's hostnames as JSON; enabled without any is a mistake, not a default. */}}
 {{- define "homemaps.websiteHostnames" -}}
 {{- if not .Values.website.hostnames }}

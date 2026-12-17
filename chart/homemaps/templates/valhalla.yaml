@@ -17,16 +17,7 @@ data:
   # The config is regenerated on every start, so it matches the version of the
   # image. The paths point to /data/active: that is where the build job puts a
   # complete tileset, in a single rename.
-  start.sh: |
-    #!/bin/bash
-    set -euo pipefail
-    valhalla_build_config \
-      --mjolnir-tile-extract /data/active/tiles.tar \
-      --mjolnir-traffic-extract /data/active/traffic.tar \
-      --mjolnir-timezone /data/active/timezones.sqlite \
-      --mjolnir-admin /data/active/admins.sqlite \
-      --additional-data-elevation /data/elevation > /tmp/valhalla.json
-    exec valhalla_service /tmp/valhalla.json {{ .Values.valhalla.threads }}
+  start.sh: | {{- include "homemaps.valhallaStart" . | nindent 4 }}
 ---
 apiVersion: v1
 kind: Service
@@ -57,8 +48,9 @@ spec:
     metadata:
       labels: {{- include "homemaps.podLabels" $v | nindent 8 }}
       annotations:
-        # start.sh is only read at start: a new thread count needs a new pod.
-        checksum/config: {{ .Values.valhalla.threads | toString | sha256sum | trunc 16 }}
+        # start.sh is only read at start: a new thread count, or a new script
+        # with a chart release, needs a new pod.
+        checksum/config: {{ include "homemaps.valhallaStart" . | sha256sum | trunc 16 }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
@@ -69,7 +61,7 @@ spec:
         # On a fresh install there is no tileset yet; waiting is neater than a
         # CrashLoopBackOff.
         - name: wait
-          image: docker.io/library/alpine:3.25
+          image: {{ include "homemaps.helperImage" (dict "root" . "name" "alpine") }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "-c"]
           args:
@@ -177,7 +169,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 1
-      activeDeadlineSeconds: 21600
+      activeDeadlineSeconds: {{ .Values.valhalla.build.activeDeadlineSeconds | int64 }}
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -185,6 +177,11 @@ spec:
         spec:
           restartPolicy: Never
           serviceAccountName: {{ include "homemaps.fullname" . }}-refresher
+          # Only the swap step talks to the API; it gets the token as a volume.
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 12 }}
+          {{- end }}
           affinity: {{- include "homemaps.nextTo" $v | nindent 12 }}
           securityContext: {{- include "homemaps.podSecurity" (dict "root" .) | nindent 12 }}
           initContainers:
@@ -209,7 +206,7 @@ spec:
             # at which it sees half a tileset. The importer's match cache expires
             # by itself: it is tied to the tileset.
             - name: swap
-              image: docker.io/alpine/kubectl:1.37.4
+              image: {{ include "homemaps.helperImage" (dict "root" . "name" "kubectl") }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:
@@ -219,7 +216,7 @@ spec:
                   rm -rf /data/old
                   if [ -d /data/active ]; then mv /data/active /data/old; fi
                   mv /data/new /data/active
-                  kubectl delete pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=valhalla --ignore-not-found
+                  {{- include "homemaps.restartPod" $v | nindent 18 }}
                   rm -rf /data/old
               securityContext: {{- include "homemaps.containerSecurity" . | nindent 16 }}
               resources:
@@ -227,7 +224,9 @@ spec:
                 limits: { memory: 256Mi }
               volumeMounts:
                 - { name: data, mountPath: /data }
+                - {{ include "homemaps.apiAccessMount" . }}
           volumes:
+            - {{ include "homemaps.apiAccessVolume" . | indent 14 | trim }}
             - name: data
               persistentVolumeClaim: { claimName: {{ $name }} }
             - name: script

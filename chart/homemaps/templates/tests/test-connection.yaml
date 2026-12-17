@@ -12,13 +12,16 @@ metadata:
 spec:
   restartPolicy: Never
   automountServiceAccountToken: false
+  {{- with .Values.imagePullSecrets }}
+  imagePullSecrets: {{- toYaml . | nindent 4 }}
+  {{- end }}
   securityContext:
     runAsUser: 1000
     runAsNonRoot: true
     seccompProfile: { type: RuntimeDefault }
   containers:
     - name: test
-      image: docker.io/curlimages/curl:8.24.0
+      image: {{ include "homemaps.helperImage" (dict "root" . "name" "curl") }}
       securityContext: {{- include "homemaps.containerSecurity" . | nindent 8 }}
       command: ["/bin/sh", "-c"]
       args:

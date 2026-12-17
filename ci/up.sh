@@ -103,6 +103,15 @@ for _ in $(seq 1 180); do
   sleep 10
 done
 [ "$finished" -eq 2 ] || { echo "build jobs not finished within 30 minutes"; $K get pods; exit 1; }
+# The swap step doesn't fail the job when it can't restart the pod (the build
+# is done by then), so a job that lost its way to the API would pass unnoticed
+# here: on a fresh install the pods find the files by themselves.
+for job in valhalla-initial planetiler-initial; do
+  if $K logs "job/$job" -c swap | grep "restart it by hand"; then
+    echo "job $job could not restart its pod:"; $K logs "job/$job" -c swap --tail=20
+    exit 1
+  fi
+done
 
 step "waiting until everything runs"
 # Per deployment: without a name `rollout status` doesn't wait for a restart that

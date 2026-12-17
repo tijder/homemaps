@@ -6,6 +6,23 @@ imagePullSecrets: []
 # -- DNS domain of the cluster; nginx needs fully qualified service names.
 clusterDomain: cluster.local
 
+# The small images beside the real ones: the init containers, the build jobs'
+# last steps and `helm test`. Here so a mirror or a private registry can be
+# pointed at (with imagePullSecrets, which every pod of the chart gets).
+helperImages:
+  alpine:
+    repository: docker.io/library/alpine
+    tag: "3.25"
+  python:
+    repository: docker.io/library/python
+    tag: 3.15-alpine
+  kubectl:
+    repository: docker.io/alpine/kubectl
+    tag: 1.37.4
+  curl:
+    repository: docker.io/curlimages/curl
+    tag: 8.24.0
+
 # The region that gets built. Tiles and routing share one PBF source; Photon has
 # its own ready-made index (photon.dbUrl).
 region:
@@ -130,6 +147,9 @@ tiles:
       tag: 0.10.2
     schedule: "0 2 5 * *"
     timeZone: Europe/Amsterdam
+    # -- How long one build may take, both attempts together, before it is
+    # stopped. Six hours is plenty for a country; a continent needs more.
+    activeDeadlineSeconds: 21600
     scratchSize: 40Gi
     javaOpts: "-Xmx2g"
     # -- Extra planetiler arguments, for both runs. For instance a mirror for one
@@ -161,6 +181,9 @@ valhalla:
     schedule: "0 3 6 * *"
     timeZone: Europe/Amsterdam
     threads: 2
+    # -- How long one build may take, both attempts together, before it is
+    # stopped. Six hours is plenty for a country; a continent needs more.
+    activeDeadlineSeconds: 21600
     resources:
       requests: { cpu: 100m, memory: 2Gi }
       limits: { memory: 8Gi }
@@ -203,6 +226,10 @@ photon:
   # -- JVM heap. Keep it well below the memory limit below: OpenSearch wants as
   # much room again outside the heap.
   heap: 1g
+  # -- How long Photon gets to come up before it is restarted. The first start
+  # downloads and unpacks the index: an hour is enough for a country, not for
+  # a continent.
+  startupSeconds: 3600
   # The image runs as this fixed user.
   runAsUser: 9011
   # -- Photon only binds IPv4. On a cluster where IPv6 is the primary family the
@@ -232,8 +259,10 @@ ingress:
 networkPolicy:
   enabled: true
   # -- Namespaces allowed to reach the web service (the ingress controller or gateway).
-  # With `ingress.enabled` this is the namespace of your ingress controller. An
-  # empty list allows every namespace.
+  # With `ingress.enabled` this is the namespace of your ingress controller: the
+  # default is Envoy Gateway's, and the chart refuses to render an Ingress
+  # without an HTTPRoute while it is still that. An empty list allows every
+  # namespace.
   ingressNamespaces: [envoy-gateway-system]
   # -- Namespace of Prometheus, for scraping the traffic importer.
   monitoringNamespace: monitoring
@@ -252,3 +281,7 @@ monitoring:
     # goes on without it, so only this tells you). The planning feed is fetched
     # once an hour.
     feedMaxAgeSeconds: 10800
+    # -- Alert when the tiles or the routing graph have not been rebuilt for
+    # this long (40 days; the builds run monthly), and when a build job fails.
+    # These two need kube-state-metrics.
+    buildMaxAgeSeconds: 3456000

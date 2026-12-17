@@ -1,5 +1,13 @@
 {{- if .Values.networkPolicy.enabled }}
 {{- $l := dict "root" . "name" "network" }}
+{{- /*
+The default namespace is Envoy Gateway's, for the HTTPRoute. With only an
+Ingress it is certainly the wrong one, and what that gives is an install where
+everything is green and every request from outside times out.
+*/}}
+{{- if and .Values.ingress.enabled (not .Values.httpRoute.enabled) (eq (toJson .Values.networkPolicy.ingressNamespaces) (toJson (list "envoy-gateway-system"))) }}
+{{- fail "ingress.enabled with networkPolicy.ingressNamespaces still at its default (envoy-gateway-system): the NetworkPolicy would keep your ingress controller away from the web pod and every request would time out. Set networkPolicy.ingressNamespaces to the namespace of your ingress controller (for example {ingress-nginx}), to [] to allow every namespace, or networkPolicy.enabled=false." }}
+{{- end }}
 # Incoming traffic: closed by default. The components talk to each other, the
 # gateway may only reach the web pod (which proxies the rest), Prometheus the
 # metrics. Outgoing stays open: the build jobs and the importer fetch their data outside.

@@ -68,7 +68,9 @@ spec:
     metadata:
       labels: {{- include "homemaps.podLabels" $t | nindent 8 }}
       annotations:
-        checksum/config: {{ .Files.Get "files/bootstrap.sh" | sha256sum | trunc 16 }}-{{ toJson .Values.tiles.styles | sha256sum | trunc 16 }}
+        # Everything tileserver-gl only reads at start: the styles on the volume
+        # and its config.json.
+        checksum/config: {{ .Files.Get "files/bootstrap.sh" | sha256sum | trunc 16 }}-{{ dict "styles" .Values.tiles.styles "rendererPool" .Values.tiles.rendererPool | toJson | sha256sum | trunc 16 }}
     spec:
       automountServiceAccountToken: false
       {{- with .Values.imagePullSecrets }}
@@ -79,7 +81,7 @@ spec:
         # Puts the styles and fonts on the volume once (the image only bundles
         # `basic-preview`) and then waits until there is an mbtiles.
         - name: bootstrap
-          image: docker.io/library/alpine:3.25
+          image: {{ include "homemaps.helperImage" (dict "root" . "name" "alpine") }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh", "/script/bootstrap.sh"]
           env:
@@ -162,7 +164,7 @@ spec:
   jobTemplate:
     spec:
       backoffLimit: 1
-      activeDeadlineSeconds: 21600
+      activeDeadlineSeconds: {{ $pt.activeDeadlineSeconds | int64 }}
       ttlSecondsAfterFinished: 86400
       template:
         metadata:
@@ -170,11 +172,16 @@ spec:
         spec:
           restartPolicy: Never
           serviceAccountName: {{ include "homemaps.fullname" . }}-refresher
+          # Only the swap step talks to the API; it gets the token as a volume.
+          automountServiceAccountToken: false
+          {{- with .Values.imagePullSecrets }}
+          imagePullSecrets: {{- toYaml . | nindent 12 }}
+          {{- end }}
           affinity: {{- include "homemaps.nextTo" $t | nindent 12 }}
           securityContext: {{- include "homemaps.podSecurity" (dict "root" .) | nindent 12 }}
           initContainers:
             - name: prepare
-              image: docker.io/library/alpine:3.25
+              image: {{ include "homemaps.helperImage" (dict "root" . "name" "alpine") }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c", "mkdir -p /data/tiles"]
               securityContext: {{- include "homemaps.containerSecurity" . | nindent 16 }}
@@ -193,6 +200,10 @@ spec:
                 - "--download"
                 - "--area={{ .Values.region.name }}"
                 - "--force"
+                # The sources stay on the scratch volume between runs, and
+                # --download alone only fetches a file that is missing: without
+                # this every build would use the extract of the first one.
+                - "--refresh-sources=true"
                 {{- if $pt.world.enabled }}
                 - "--minzoom={{ add $pt.world.maxzoom 1 }}"
                 {{- end }}
@@ -222,6 +233,10 @@ spec:
                 - "--download"
                 - "--area={{ .Values.region.name }}"
                 - "--force"
+                # The sources stay on the scratch volume between runs, and
+                # --download alone only fetches a file that is missing: without
+                # this every build would use the extract of the first one.
+                - "--refresh-sources=true"
                 - "--bounds=planet"
                 - "--maxzoom={{ $pt.world.maxzoom }}"
                 - "--output=/scratch/world.mbtiles"
@@ -239,7 +254,7 @@ spec:
               volumeMounts:
                 - { name: scratch, mountPath: /scratch }
             - name: merge
-              image: docker.io/library/python:3.15-alpine
+              image: {{ include "homemaps.helperImage" (dict "root" . "name" "python") }}
               imagePullPolicy: IfNotPresent
               command: ["python3", "/script/merge.py", "/data/tiles/map-new.mbtiles", "/scratch/world.mbtiles"]
               securityContext: {{- include "homemaps.containerSecurity" . | nindent 16 }}
@@ -257,7 +272,7 @@ spec:
             # afterwards. `delete pod` and not `rollout restart`: the latter puts an
             # annotation on the Deployment, and that is drift.
             - name: swap
-              image: docker.io/alpine/kubectl:1.37.4
+              image: {{ include "homemaps.helperImage" (dict "root" . "name" "kubectl") }}
               imagePullPolicy: IfNotPresent
               command: ["/bin/sh", "-c"]
               args:
@@ -265,14 +280,16 @@ spec:
                   set -eu
                   test -s /data/tiles/map-new.mbtiles
                   mv /data/tiles/map-new.mbtiles /data/tiles/map.mbtiles
-                  kubectl delete pod -l app.kubernetes.io/instance={{ .Release.Name }},app.kubernetes.io/component=tiles --ignore-not-found
+                  {{- include "homemaps.restartPod" $t | nindent 18 }}
               securityContext: {{- include "homemaps.containerSecurity" . | nindent 16 }}
               resources:
                 requests: { cpu: 50m, memory: 64Mi }
                 limits: { memory: 256Mi }
               volumeMounts:
                 - { name: data, mountPath: /data }
+                - {{ include "homemaps.apiAccessMount" . }}
           volumes:
+            - {{ include "homemaps.apiAccessVolume" . | indent 14 | trim }}
             - name: scratch
               persistentVolumeClaim: { claimName: {{ include "homemaps.component" $scratch }} }
             - name: data

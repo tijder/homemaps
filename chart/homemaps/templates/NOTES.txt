@@ -10,9 +10,15 @@ yet; the pods wait for them. Start the two build jobs once by hand:
 After that they refresh themselves on their schedule. Photon fetches its own index.
 {{- if and .Values.networkPolicy.enabled .Values.networkPolicy.ingressNamespaces }}
 
-The NetworkPolicy only lets these namespaces reach the web service: {{ join ", " .Values.networkPolicy.ingressNamespaces }}.
-If your ingress controller or gateway runs elsewhere, every request times out:
-set networkPolicy.ingressNamespaces to its namespace.
+The NetworkPolicy only lets pods in these namespaces reach the web service
+{{- if .Values.website.enabled }} and the documentation site{{ end }}: {{ join ", " .Values.networkPolicy.ingressNamespaces }}.
+That has to be where your ingress controller or gateway runs. If it runs
+elsewhere, everything here looks healthy (helm test passes too: it runs inside
+the namespace) while every request from outside times out. Then set
+networkPolicy.ingressNamespaces to its namespace, or to [] for every namespace.
+{{- if not (or .Values.httpRoute.enabled .Values.ingress.enabled) }}
+The same goes for a route or Ingress you make yourself.
+{{- end }}
 {{- end }}
 To check: helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
 {{- if .Values.website.enabled }}
