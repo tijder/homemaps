@@ -66,6 +66,9 @@ class MapSurfaceRenderer(private val carContext: CarContext, private val name: S
     /** The camera Dart asked for while the map wasn't ready yet. */
     private var pendingCamera: CarCamera? = null
 
+    /** The same for the bounds of a route preview; the last of the two wins. */
+    private var pendingBounds: Pair<CarBounds, Double>? = null
+
     fun attach() {
         carContext.getCarService(AppManager::class.java).setSurfaceCallback(this)
         CarHost.addListener(this)
@@ -140,6 +143,8 @@ class MapSurfaceRenderer(private val carContext: CarContext, private val name: S
             view.getMapAsync { map ->
                 this.map = map
                 map.uiSettings.setAllGesturesEnabled(false)
+                // The visible area usually came before the map was there.
+                applyPadding()
                 loadStyle()
             }
         } catch (e: Exception) {
@@ -162,26 +167,29 @@ class MapSurfaceRenderer(private val carContext: CarContext, private val name: S
         width = 0
     }
 
+    // In each of these: first tell the host (the padding of "following" goes,
+    // which stops any running animation), then move.
     override fun onScroll(distanceX: Float, distanceY: Float) {
-        map?.scrollBy(-distanceX, -distanceY)
         CarHost.userMovedMap()
+        map?.scrollBy(-distanceX, -distanceY)
     }
 
     override fun onFling(velocityX: Float, velocityY: Float) {}
 
     override fun onScale(focusX: Float, focusY: Float, scaleFactor: Float) {
         val map = map ?: return
+        if (!(scaleFactor > 0f)) return
+        CarHost.userMovedMap()
         map.easeCamera(
             CameraUpdateFactory.zoomBy((ln(scaleFactor.toDouble()) / ln(2.0)), Point(focusX.toInt(), focusY.toInt())),
             100,
         )
-        CarHost.userMovedMap()
     }
 
     /** The zoom buttons on the map. */
     fun zoom(steps: Double) {
-        map?.easeCamera(CameraUpdateFactory.zoomBy(steps), 250)
         CarHost.userMovedMap()
+        map?.easeCamera(CameraUpdateFactory.zoomBy(steps), 250)
     }
 
     private fun dp(value: Int) = (value * dpi / 160f).toInt()
@@ -406,6 +414,7 @@ class MapSurfaceRenderer(private val carContext: CarContext, private val name: S
             onArrow()
             onPosition()
             pendingCamera?.let { onCamera(it) }
+            pendingBounds?.let { (bounds, padding) -> onFitBounds(bounds, padding) }
         }
     }
 
@@ -517,9 +526,14 @@ class MapSurfaceRenderer(private val carContext: CarContext, private val name: S
     }
 
     override fun onCamera(camera: CarCamera) {
-        val map = map ?: run { pendingCamera = camera; return }
-        if (style == null) { pendingCamera = camera; return }
+        val map = map
+        if (map == null || style == null) {
+            pendingCamera = camera
+            pendingBounds = null
+            return
+        }
         pendingCamera = null
+        pendingBounds = null
         val position = CameraPosition.Builder()
             .target(LatLng(camera.lat, camera.lon))
             .zoom(camera.zoom)
@@ -531,8 +545,19 @@ class MapSurfaceRenderer(private val carContext: CarContext, private val name: S
     }
 
     override fun onFitBounds(bounds: CarBounds, paddingPx: Double) {
-        val map = map ?: return
-        val box = LatLngBounds.from(bounds.north, bounds.east, bounds.south, bounds.west)
+        val map = map
+        if (map == null || style == null) {
+            pendingBounds = bounds to paddingPx
+            pendingCamera = null
+            return
+        }
+        pendingBounds = null
+        pendingCamera = null
+        val box = try {
+            LatLngBounds.from(bounds.north, bounds.east, bounds.south, bounds.west)
+        } catch (e: Exception) {
+            return
+        }
         val padding = paddingPx.toInt()
         map.easeCamera(CameraUpdateFactory.newLatLngBounds(box, 0.0, 0.0, padding), 500)
     }

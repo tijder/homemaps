@@ -13,7 +13,7 @@ class ClusterSession : Session() {
     private lateinit var renderer: MapSurfaceRenderer
 
     override fun onCreateScreen(intent: Intent): Screen {
-        FlutterEngineHolder.get(carContext)
+        FlutterEngineHolder.get(carContext, withoutWindow = true)
         renderer = MapSurfaceRenderer(carContext, "cluster")
         renderer.attach()
         lifecycle.addObserver(object : DefaultLifecycleObserver {

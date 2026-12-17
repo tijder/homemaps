@@ -250,6 +250,26 @@ void main() {
     expect(host.named('followCamera').length, cameras + 1);
   });
 
+  test(
+    'back while the location is being found: no preview after all',
+    () async {
+      c.read(savedPlacesProvider.notifier).remember(target);
+      bridge.connected(surface);
+      await settle();
+      final chosen = bridge.placeChosen('recent:0');
+      await Future<void>.delayed(Duration.zero);
+      expect(bridge.screen, CarScreen.preview);
+      bridge.backToHome();
+      source.fixes.add(fix(route.points.first));
+      await chosen;
+      await settle();
+      expect(bridge.screen, CarScreen.home);
+      expect(host.last('showRoutePreview'), isNull);
+      expect(host.names.last, isNot('showLoading'));
+      expect(valhalla.requests, isEmpty);
+    },
+  );
+
   test('search: Photon near you, and a result is a destination', () async {
     await locate();
     bridge.connected(surface);

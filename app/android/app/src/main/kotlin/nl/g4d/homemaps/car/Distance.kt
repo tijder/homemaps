@@ -13,6 +13,8 @@ object Distance {
 
     /** The car's own distance, so the host formats it in the driver's units. */
     fun car(meters: Double): CarDistance = when {
+        // The host's distance throws on a negative one.
+        !(meters > 0) -> CarDistance.create(0.0, CarDistance.UNIT_METERS)
         meters < 1000 -> CarDistance.create(meters, CarDistance.UNIT_METERS)
         meters < 10000 -> CarDistance.create(meters / 1000, CarDistance.UNIT_KILOMETERS_P1)
         else -> CarDistance.create(meters / 1000, CarDistance.UNIT_KILOMETERS)

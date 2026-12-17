@@ -46,8 +46,12 @@ import java.util.TimeZone
  * and mute, and pan/zoom on the map. On the cluster the same without
  * anything to press.
  */
-class NavigationScreen(carContext: CarContext, private val cluster: Boolean = false) :
-    Screen(carContext), CarHost.Listener {
+class NavigationScreen(
+    carContext: CarContext,
+    private val cluster: Boolean = false,
+    /** Whether the host was told navigation started: only then it takes a trip. */
+    private val tripActive: () -> Boolean = { false },
+) : Screen(carContext), CarHost.Listener {
 
     init {
         CarHost.addListener(this)
@@ -94,13 +98,18 @@ class NavigationScreen(carContext: CarContext, private val cluster: Boolean = fa
 
     /** What the host and the cluster get through the navigation manager. */
     private fun updateTrip() {
+        if (!tripActive()) return
         val trip = CarHost.trip ?: return
         val estimate = travelEstimate() ?: return
         val builder = Trip.Builder()
             .addDestination(Destination.Builder().setName(trip.destinationLabel).build(), estimate)
         CarHost.maneuver?.let { builder.addStep(step(it), stepEstimate(it)) }
         builder.setLoading(CarHost.recalculating)
-        carContext.getCarService(NavigationManager::class.java).updateTrip(builder.build())
+        try {
+            carContext.getCarService(NavigationManager::class.java).updateTrip(builder.build())
+        } catch (e: IllegalStateException) {
+            // The host ended navigation in between.
+        }
     }
 
     private fun travelEstimate(): TravelEstimate? {
@@ -109,7 +118,7 @@ class NavigationScreen(carContext: CarContext, private val cluster: Boolean = fa
             Distance.car(trip.remainingMeters),
             DateTimeWithZone.create(trip.etaEpochMs, TimeZone.getDefault()),
         )
-            .setRemainingTimeSeconds(trip.remainingSeconds.toLong())
+            .setRemainingTimeSeconds(trip.remainingSeconds.toLong().coerceAtLeast(0))
             .build()
     }
 
@@ -201,7 +210,7 @@ class NavigationScreen(carContext: CarContext, private val cluster: Boolean = fa
         val builder = Step.Builder(cue(m))
             .setManeuver(maneuver(m))
         if (m.streets.isNotEmpty()) builder.setRoad(m.streets.joinToString(", "))
-        m.lanes?.let { lanes ->
+        m.lanes?.takeIf { it.isNotEmpty() }?.let { lanes ->
             for (l in lanes) builder.addLane(lane(l))
             bitmapIcon(m.lanesIconKey)?.let { builder.setLanesImage(it) }
         }
@@ -233,7 +242,9 @@ class NavigationScreen(carContext: CarContext, private val cluster: Boolean = fa
             else -> builder.setNavigationInfo(RoutingInfo.Builder().setLoading(true).build())
         }
         travelEstimate()?.let { builder.setDestinationTravelEstimate(it) }
-        if (!cluster) {
+        // Also on the cluster, where it isn't drawn: the template can't be
+        // built without an action strip.
+        run {
             val strip = ActionStrip.Builder()
             if (arrived != null) {
                 strip.addAction(
@@ -255,6 +266,8 @@ class NavigationScreen(carContext: CarContext, private val cluster: Boolean = fa
                 )
             }
             builder.setActionStrip(strip.build())
+        }
+        if (!cluster) {
             val renderer = MapSurfaceRendererRegistry.main
             builder.setMapActionStrip(
                 ActionStrip.Builder()

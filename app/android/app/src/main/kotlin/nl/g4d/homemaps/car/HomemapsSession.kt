@@ -2,6 +2,7 @@ package nl.g4d.homemaps.car
 
 import android.content.Intent
 import android.content.res.Configuration
+import android.util.Log
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.ScreenManager
@@ -23,8 +24,29 @@ class HomemapsSession : Session(), CarHost.Listener {
     private lateinit var renderer: MapSurfaceRenderer
     private var lastScreen: CarHost.Screen? = null
 
+    /**
+     * Between `navigationStarted` and `navigationEnded`. Only then the host
+     * accepts a trip (`updateTrip` throws otherwise), and it has to hear the
+     * end, or it goes on treating the app as the one that navigates.
+     */
+    private var navigationActive = false
+
+    private fun setNavigationActive(active: Boolean) {
+        if (active == navigationActive) return
+        val manager = carContext.getCarService(NavigationManager::class.java)
+        try {
+            if (active) manager.navigationStarted() else manager.navigationEnded()
+            navigationActive = active
+        } catch (e: Exception) {
+            Log.w("HomemapsSession", "navigation ${if (active) "started" else "ended"} failed: $e")
+            navigationActive = false
+        }
+    }
+
+    private fun navigationScreen() = NavigationScreen(carContext, tripActive = { navigationActive })
+
     override fun onCreateScreen(intent: Intent): Screen {
-        FlutterEngineHolder.get(carContext)
+        FlutterEngineHolder.get(carContext, withoutWindow = true)
         renderer = MapSurfaceRenderer(carContext, "main")
         renderer.attach()
         CarHost.addListener(this)
@@ -38,16 +60,26 @@ class HomemapsSession : Session(), CarHost.Listener {
         })
         val navigation = carContext.getCarService(NavigationManager::class.java)
         navigation.setNavigationManagerCallback(object : NavigationManagerCallback {
-            override fun onStopNavigation() = CarHost.stopTrip()
+            override fun onStopNavigation() {
+                // The host ended it (another app navigates now).
+                navigationActive = false
+                CarHost.stopTrip()
+            }
             override fun onAutoDriveEnabled() = CarHost.autoDriveEnabled()
         })
         handleIntent(intent)
-        lastScreen = CarHost.screen
-        return when (CarHost.screen) {
-            CarHost.Screen.NAVIGATING, CarHost.Screen.ARRIVED -> NavigationScreen(carContext)
-            CarHost.Screen.PREVIEW -> RoutePreviewScreen(carContext)
-            CarHost.Screen.HOME -> HomeScreen(carContext)
-        }
+        // Home is always the root, also when the car connects during a trip
+        // or a preview (the state from before is still here): `popToRoot`
+        // at the end of the trip has to arrive there, not at a navigation
+        // screen without a trip.
+        val screen = CarHost.screen
+        lastScreen = screen
+        val home = HomeScreen(carContext)
+        if (screen == CarHost.Screen.HOME) return home
+        carContext.getCarService(ScreenManager::class.java).push(home)
+        if (screen == CarHost.Screen.PREVIEW) return RoutePreviewScreen(carContext)
+        if (screen == CarHost.Screen.NAVIGATING) setNavigationActive(true)
+        return navigationScreen()
     }
 
     override fun onNewIntent(intent: Intent) = handleIntent(intent)
@@ -77,21 +109,22 @@ class HomemapsSession : Session(), CarHost.Listener {
         val manager = carContext.getCarService(ScreenManager::class.java)
         when (screen) {
             CarHost.Screen.HOME -> {
+                // Stopped before arriving too: the host has to hear the end.
+                setNavigationActive(false)
                 manager.popToRoot()
                 CarNotification.clear(carContext)
             }
             CarHost.Screen.PREVIEW -> {
+                setNavigationActive(false)
                 manager.popToRoot()
                 manager.push(RoutePreviewScreen(carContext))
             }
             CarHost.Screen.NAVIGATING -> {
                 manager.popToRoot()
-                manager.push(NavigationScreen(carContext))
-                carContext.getCarService(NavigationManager::class.java).navigationStarted()
+                manager.push(navigationScreen())
+                setNavigationActive(true)
             }
-            CarHost.Screen.ARRIVED -> {
-                carContext.getCarService(NavigationManager::class.java).navigationEnded()
-            }
+            CarHost.Screen.ARRIVED -> setNavigationActive(false)
         }
     }
 }

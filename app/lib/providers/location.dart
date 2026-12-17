@@ -214,7 +214,15 @@ class LocationNotifier extends Notifier<LocationState> {
   bool _navigating = false;
 
   /// The app is not on screen: the stream only runs for navigation then.
+  /// Read from the app's state when the first stream starts (see [_start]):
+  /// an engine the car started has no window from the beginning, and no
+  /// "hidden" ever follows to say so.
   bool _hidden = false;
+
+  static bool _offScreen(AppLifecycleState? state) =>
+      state == AppLifecycleState.detached ||
+      state == AppLifecycleState.paused ||
+      state == AppLifecycleState.hidden;
 
   /// A [turnOn] that is still asking for permission; a second tap joins it.
   Future<LocationFix?>? _turningOn;
@@ -247,6 +255,9 @@ class LocationNotifier extends Notifier<LocationState> {
     if (await source.check() == PermissionAnswer.yes) {
       state = const LocationState(LocationStatus.searching);
       _start();
+      // Without the phone's window (the car started the app): where you are
+      // for the car's map, and then the GPS rests until something needs it.
+      if (_hidden) await _firstFixThenRest();
     }
   }
 
@@ -282,9 +293,13 @@ class LocationNotifier extends Notifier<LocationState> {
     }
     _save(true);
     _start();
+    return _firstFixThenRest();
+  }
+
+  /// Asked from off screen (the car) without navigating: one fix was what
+  /// was needed, not a stream that keeps the GPS on in your pocket.
+  Future<LocationFix?> _firstFixThenRest() async {
     final fix = await firstFix();
-    // Asked from off screen (the car) without navigating: one fix was what
-    // was needed, not a stream that keeps the GPS on in your pocket.
     if (_hidden && !_navigating) _stop();
     return fix;
   }
@@ -348,16 +363,24 @@ class LocationNotifier extends Notifier<LocationState> {
 
   void _start() {
     // Not in the foreground: stop, except during navigation. Back: continue.
-    _lifecycle ??= AppLifecycleListener(
-      onHide: () {
-        _hidden = true;
-        if (!_navigating) _stop();
-      },
-      onShow: () {
-        _hidden = false;
-        if (_on && _stream == null) _start();
-      },
-    );
+    // Every change of state counts, not only hide and show: from "detached"
+    // (no window yet, or the activity was closed) the app comes back without
+    // a "show".
+    if (_lifecycle == null) {
+      _hidden = _offScreen(WidgetsBinding.instance.lifecycleState);
+      _lifecycle = AppLifecycleListener(
+        onStateChange: (state) {
+          final hidden = _offScreen(state);
+          if (hidden == _hidden) return;
+          _hidden = hidden;
+          if (hidden) {
+            if (!_navigating) _stop();
+          } else if (_on && _stream == null) {
+            _start();
+          }
+        },
+      );
+    }
     // Never two at once: the old one could no longer be stopped.
     _stream?.cancel();
     _stream = ref

@@ -64,6 +64,9 @@ class HomeScreen(carContext: CarContext) : Screen(carContext), CarHost.Listener 
                     .setTitle(CarHost.text("noLocation"))
                     .addText(CarHost.text("openApp"))
                     .setImage(icon(R.drawable.ic_car_location), Row.IMAGE_TYPE_ICON)
+                    // As the places: on this template a row that isn't
+                    // browsable must carry a distance, or building it throws.
+                    .setBrowsable(true)
                     .setOnClickListener {
                         carContext.requestPermissions(listOf(Manifest.permission.ACCESS_FINE_LOCATION)) { _, _ -> }
                     }

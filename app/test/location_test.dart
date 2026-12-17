@@ -160,4 +160,42 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(c.read(locationProvider).fix?.point.latitude, 52.3);
   });
+
+  test('started by the car, no window: one fix and the GPS rests', () async {
+    // An engine without the phone's activity: no window from the start, and
+    // so never a "hidden" to stop the stream on.
+    final binding = TestWidgetsFlutterBinding.instance;
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    addTearDown(
+      () => binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed),
+    );
+    final source = FakeSource(PermissionAnswer.yes);
+    final c = container(source);
+    final notifier = c.read(locationProvider.notifier);
+
+    // The car asks where you are, for a route.
+    final wait = notifier.turnOn();
+    await Future<void>.delayed(Duration.zero);
+    expect(source.fixes.hasListener, isTrue);
+    source.fixes.add(fix(52.1));
+    expect((await wait)?.point.latitude, 52.1);
+    expect(source.fixes.hasListener, isFalse);
+
+    // The next question gets a fresh fix, not the old one.
+    final again = notifier.turnOn();
+    await Future<void>.delayed(Duration.zero);
+    source.fixes.add(fix(52.2));
+    expect((await again)?.point.latitude, 52.2);
+    expect(source.fixes.hasListener, isFalse);
+
+    // Navigating needs the stream, also without a window.
+    notifier.navigation((title: 'To Ede', text: 'x'));
+    expect(source.fixes.hasListener, isTrue);
+    notifier.navigation(null);
+    expect(source.fixes.hasListener, isFalse);
+
+    // The phone's app is opened: the location is on, so it follows again.
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    expect(source.fixes.hasListener, isTrue);
+  });
 }

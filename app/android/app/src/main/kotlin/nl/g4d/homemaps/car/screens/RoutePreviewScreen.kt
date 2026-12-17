@@ -1,9 +1,13 @@
 package nl.g4d.homemaps.car.screens
 
+import android.text.SpannableString
+import android.text.Spanned
+import androidx.activity.OnBackPressedCallback
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
 import androidx.car.app.model.Action
 import androidx.car.app.model.CarColor
+import androidx.car.app.model.DurationSpan
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
@@ -22,7 +26,29 @@ class RoutePreviewScreen(carContext: CarContext) : Screen(carContext), CarHost.L
             override fun onDestroy(owner: LifecycleOwner) = CarHost.removeListener(this@RoutePreviewScreen)
         })
         setMarker("preview")
+        // The car's back button: Dart has to hear it too. Popped here alone,
+        // the next place would find "preview" still on and open nothing.
+        carContext.onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = CarHost.backToHome()
+            },
+        )
     }
+
+    /**
+     * The travel time as the host writes it. Every row of this template
+     * must carry a duration or a distance span; plain text throws.
+     */
+    private fun duration(seconds: Double): CharSequence =
+        SpannableString(Distance.duration(seconds)).apply {
+            setSpan(
+                DurationSpan.create(seconds.toLong().coerceAtLeast(0)),
+                0,
+                length,
+                Spanned.SPAN_INCLUSIVE_INCLUSIVE,
+            )
+        }
 
     override fun onScreen() = invalidate()
 
@@ -55,7 +81,7 @@ class RoutePreviewScreen(carContext: CarContext) : Screen(carContext), CarHost.L
             if (route.hasFerry) details.add(CarHost.text("ferry"))
             list.addItem(
                 Row.Builder()
-                    .setTitle(Distance.duration(route.seconds))
+                    .setTitle(duration(route.seconds))
                     .addText(details.joinToString(" · "))
                     .build(),
             )

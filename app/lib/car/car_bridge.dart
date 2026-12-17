@@ -221,10 +221,14 @@ class CarBridge with WidgetsBindingObserver implements CarFlutterApi {
     _send(_host.showLoading(true));
     final fix = await _ref.read(locationProvider.notifier).turnOn();
     if (fix == null) {
+      if (_screen != CarScreen.preview) return;
       _screen = CarScreen.home;
       _send(_host.showMessage(_l.navigatingWithoutLocation, _l.carOpenApp));
       return;
     }
+    // The driver went back while the location was being found (or a trip
+    // started on the phone): no preview that pops up after all.
+    if (_screen != CarScreen.preview) return;
     final planner = _ref.read(plannerProvider.notifier);
     planner.language = _language;
     planner.toSearch();

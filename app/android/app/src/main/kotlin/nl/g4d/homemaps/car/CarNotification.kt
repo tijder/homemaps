@@ -31,6 +31,8 @@ object CarNotification {
         ) {
             return
         }
+        // Arrived: no "turn left in 300 m" that stays behind.
+        if (CarHost.screen != CarHost.Screen.NAVIGATING) return clear(context)
         val maneuver = CarHost.maneuver ?: return
         val trip = CarHost.trip ?: return
         val manager = context.getSystemService(NotificationManager::class.java)

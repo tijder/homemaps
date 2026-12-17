@@ -364,6 +364,9 @@ final class CarPlaySceneDelegate: UIResponder, CPTemplateApplicationSceneDelegat
     switch screen {
     case .home:
       if previous == .navigating || previous == .arrived { endSession(finished: previous == .arrived) }
+      // The "arrived" alert has no end of its own: stopped another way (the
+      // bar's button, the phone), it would stay over the map.
+      if previous == .arrived { mapTemplate?.dismissNavigationAlert(animated: true) { _ in } }
       previewTrip = nil
       shownPreviewKey = ""
       mapTemplate?.hideTripPreviews()

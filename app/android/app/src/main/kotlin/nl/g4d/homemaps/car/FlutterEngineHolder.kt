@@ -14,9 +14,16 @@ import io.flutter.plugins.GeneratedPluginRegistrant
 object FlutterEngineHolder {
     const val ID = "main"
 
-    fun get(context: Context): FlutterEngine {
+    /**
+     * [withoutWindow]: the car asks, and if this creates the engine there is
+     * no activity to tell Dart whether the app is on screen. Dart then hears
+     * "detached", as after the activity was closed, so nothing waits for a
+     * window (the location stream, for one) until the phone's app is opened.
+     */
+    fun get(context: Context, withoutWindow: Boolean = false): FlutterEngine {
         FlutterEngineCache.getInstance().get(ID)?.let { return it }
         val engine = FlutterEngine(context.applicationContext)
+        if (withoutWindow) engine.lifecycleChannel.appIsDetached()
         GeneratedPluginRegistrant.registerWith(engine)
         // Before Dart runs, so its `ready()` finds the handlers in place.
         CarHostApi.setUp(engine.dartExecutor.binaryMessenger, CarHost)

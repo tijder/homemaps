@@ -47,6 +47,12 @@ object CarHost : CarHostApi {
     /** The surface that was reported to Dart, or null while no car is there. */
     private var connectedSurface: CarSurface? = null
 
+    /**
+     * "Navigate to" from the car that came before Dart was ready (the car
+     * started the app with it): sent as soon as Dart listens.
+     */
+    private var pendingNavigate: (() -> Unit)? = null
+
     var texts: Map<String, String> = emptyMap()
         private set
     var style: String? = null
@@ -153,15 +159,36 @@ object CarHost : CarHostApi {
     fun stopTrip() = call("stopTrip") { stopTrip() }
     fun toggleMute() = call("toggleMute") { toggleMute() }
     fun userMovedMap() {
-        following = false
+        // Here first, so the map has its new padding before the move itself:
+        // Dart's answer a moment later would cut the zoom's animation short.
+        if (following) {
+            following = false
+            each { onFollowing() }
+        }
         call("userMovedMap") { userMovedMap() }
     }
     fun recenter() = call("recenter") { recenter() }
     fun alertAnswered(id: String, accepted: Boolean) = call("alertAnswered") { alertAnswered(id, accepted) }
     fun autoDriveEnabled() = call("autoDriveEnabled") { autoDriveEnabled() }
-    fun navigateTo(lat: Double?, lon: Double?, label: String?, query: String?) =
-        call("navigateTo") { navigateTo(lat, lon, label, query) }
-    fun backToHome() = call("backToHome") { backToHome() }
+    fun navigateTo(lat: Double?, lon: Double?, label: String?, query: String?) {
+        val send = { call("navigateTo") { navigateTo(lat, lon, label, query) } }
+        if (dartReady) send() else pendingNavigate = send
+    }
+
+    /**
+     * Back from the preview (or its message) to the start. The screen goes
+     * now, not when Dart answers: the car's back button has to work, and a
+     * next place must find the preview gone to open it again.
+     */
+    fun backToHome() {
+        if (screen == Screen.PREVIEW) {
+            screen = Screen.HOME
+            loading = false
+            message = null
+            each { onScreen() }
+        }
+        call("backToHome") { backToHome() }
+    }
 
     /** A search; [done] gets the results on the main thread. */
     fun search(text: String, done: (List<CarPlace>) -> Unit) {
@@ -182,6 +209,8 @@ object CarHost : CarHostApi {
     override fun ready() {
         dartReady = true
         connectedSurface?.let { surface -> call("connected") { connected(surface) } }
+        pendingNavigate?.invoke()
+        pendingNavigate = null
     }
 
     override fun setTexts(texts: Map<String, String>) {
@@ -228,6 +257,8 @@ object CarHost : CarHostApi {
     override fun fitBounds(bounds: CarBounds, paddingPx: Double) = each { onFitBounds(bounds, paddingPx) }
 
     override fun setFollowing(following: Boolean) {
+        // Dart's echo of what the driver just did here: nothing changed.
+        if (this.following == following) return
         this.following = following
         each { onFollowing() }
     }
@@ -262,6 +293,9 @@ object CarHost : CarHostApi {
     override fun showMessage(title: String, text: String) {
         message = title to text
         loading = false
+        // The preview is the screen that shows messages; home has no place
+        // for one ("not found" for a destination the assistant passed on).
+        if (screen == Screen.HOME) screen = Screen.PREVIEW
         each { onScreen() }
     }
 
