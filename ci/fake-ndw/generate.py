@@ -1,5 +1,5 @@
 """Fakes the NDW feeds, for Andorra: one travel-time segment with a jam on the
-CG-2, one closure in Andorra la Vella, one accident (SRTI), one temporary
+CG-2, one closure in Andorra la Vella (now, and in the planning feed), one accident (SRTI), one temporary
 speed limit, one MSI sign gantry and one open bridge on the CG-2. Same structure as the real
 DATEX II v3 feeds, so the importer runs unchanged.
 
@@ -44,6 +44,14 @@ FEEDS = {
 </roa:basicData></roa:physicalQuantity></roa:siteMeasurements></mc:payload></mc:messageContainer>""",
     "tijdelijke_verkeersmaatregelen_afsluitingen": f"""<mc:messageContainer {NS}><mc:payload>
 <sit:situation id="S"><sit:situationRecord id="FAKE_CLOSED" version="1">
+<sit:validity><com:validityTimeSpecification><com:overallStartTime>2020-01-01T00:00:00Z</com:overallStartTime></com:validityTimeSpecification></sit:validity>
+<sit:locationReference><loc:gmlLineString><loc:posList>{CLOSED}</loc:posList></loc:gmlLineString></sit:locationReference>
+<sit:roadOrCarriagewayOrLaneManagementType>roadClosed</sit:roadOrCarriagewayOrLaneManagementType>
+</sit:situationRecord></sit:situation></mc:payload></mc:messageContainer>""",
+    # The same street, closed for good: within the coming week whenever the
+    # importer looks, so /traffic-planned has something in it.
+    "planningsfeed_wegwerkzaamheden_en_evenementen": f"""<mc:messageContainer {NS}><mc:payload>
+<sit:situation id="P"><sit:situationRecord id="FAKE_PLANNED" version="1">
 <sit:validity><com:validityTimeSpecification><com:overallStartTime>2020-01-01T00:00:00Z</com:overallStartTime></com:validityTimeSpecification></sit:validity>
 <sit:locationReference><loc:gmlLineString><loc:posList>{CLOSED}</loc:posList></loc:gmlLineString></sit:locationReference>
 <sit:roadOrCarriagewayOrLaneManagementType>roadClosed</sit:roadOrCarriagewayOrLaneManagementType>

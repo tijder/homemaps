@@ -5,6 +5,9 @@ Serves /feeds (the ConfigMap with the fake feeds) and, for what is not there,
 /srv (the files ci/sources.sh keeps, copied in by ci/up.sh: too large for a
 ConfigMap). A POST to /api/interpreter is Overpass: the answer is
 /srv/boundaries.osm, whatever the query.
+
+A feed named in /srv/down (one file name per line) answers 503: that is how
+ci/e2e/traffic_cluster.sh takes a single feed away from the importer.
 """
 
 import http.server
@@ -13,6 +16,15 @@ import shutil
 import sys
 
 ROOTS = sys.argv[2:] or ["/feeds", "/srv"]
+DOWN = os.path.join(ROOTS[-1], "down")
+
+
+def down() -> set[str]:
+    try:
+        with open(DOWN, encoding="utf-8") as names:
+            return {name.strip() for name in names if name.strip()}
+    except OSError:
+        return set()
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
@@ -23,6 +35,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if os.path.isfile(candidate):
                 return candidate
         return os.path.join(ROOTS[0], name)
+
+    def send_head(self):
+        if self.path.split("?", 1)[0].lstrip("/") in down():
+            self.send_error(503, "taken down by the test")
+            return None
+        return super().send_head()
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length") or 0))

@@ -60,7 +60,7 @@ the month by default). Photon downloads its own ready-made index.
 helm test homemaps -n homemaps
 ```
 
-checks the four proxy paths. Then open `https://maps.example.org`.
+checks the proxy paths, the traffic layer's included. Then open `https://maps.example.org`.
 
 ## Connect the apps
 

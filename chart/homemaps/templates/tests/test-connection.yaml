@@ -1,5 +1,5 @@
 {{- if .Values.web.enabled }}
-# `helm test`: everything goes through the web pod, so one pod requesting the four
+# `helm test`: everything goes through the web pod, so one pod requesting the
 # paths proves that the proxy and the backends find each other.
 apiVersion: v1
 kind: Pod
@@ -40,6 +40,13 @@ spec:
           {{- end }}
           {{- if .Values.photon.enabled }}
           curl -fsS "$W/geocode?q=a&limit=1" | grep -q features
+          {{- end }}
+          {{- if and .Values.valhalla.enabled .Values.valhalla.traffic.enabled }}
+          # The importer beside Valhalla, on its own port. Before its first
+          # cycle, or without NDW, it has no layer yet and says 503 itself;
+          # when nginx does not reach it the answer is a 502 or 504.
+          code=$(curl -sS -o /dev/null -w '%{http_code}' $W/traffic)
+          [ "$code" = 200 ] || [ "$code" = 503 ] || { echo "/traffic: $code"; exit 1; }
           {{- end }}
           echo all reachable
 {{- end }}

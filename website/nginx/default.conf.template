@@ -47,6 +47,12 @@ server {
         add_header Cache-Control "no-cache";
         try_files /config/config.json =404;
     }
+    # The Dutch pages ask for it under their own base URL (useBaseUrl in
+    # src/components/siteConfig.ts): the same file.
+    location = /nl/config.json {
+        add_header Cache-Control "no-cache";
+        try_files /config/config.json =404;
+    }
 
     # Hashed bundles never change; the screenshots and other images do with a release.
     location /assets/ {

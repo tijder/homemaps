@@ -67,14 +67,18 @@ done
 
 step "installing chart"
 PREFIX=$( [ "$ENGINE" = podman ] && echo localhost/ || echo "" )
+# Whether this is a second run on a cluster that is there already.
+RUNNING=$($K get deploy "$RELEASE-homemaps-valhalla" -o name 2>/dev/null || true)
 helm --kube-context "kind-$CLUSTER" upgrade --install "$RELEASE" chart/homemaps -n "$NS" \
   -f ci/values-andorra.yaml \
   --set web.image.repository="${PREFIX}homemaps-web" \
   --set valhalla.traffic.image.repository="${PREFIX}homemaps-traffic"
 
 # The tag `ci` doesn't change, so a newly loaded image only reaches the pod after a
-# restart.
+# restart. The importer's too, on a second run: that would otherwise test the
+# importer of the first. (On a fresh install its pod has not started yet.)
 $K rollout restart "deploy/$RELEASE-homemaps-web" >/dev/null
+if [ -n "$RUNNING" ]; then $K rollout restart "$RUNNING" >/dev/null; fi
 
 step "build jobs (tiles and routing graph)"
 for pair in "tiles-planetiler:planetiler-initial" "valhalla-build:valhalla-initial"; do
@@ -107,8 +111,10 @@ done
 # is done by then), so a job that lost its way to the API would pass unnoticed
 # here: on a fresh install the pods find the files by themselves.
 for job in valhalla-initial planetiler-initial; do
-  if $K logs "job/$job" -c swap | grep "restart it by hand"; then
-    echo "job $job could not restart its pod:"; $K logs "job/$job" -c swap --tail=20
+  # Into a variable first: logs that cannot be read are not logs without the line.
+  swap=$($K logs "job/$job" -c swap) || { echo "no logs of the swap step of job $job"; exit 1; }
+  if grep -q "restart it by hand" <<<"$swap"; then
+    echo "job $job could not restart its pod:"; tail -20 <<<"$swap"
     exit 1
   fi
 done
@@ -137,6 +143,7 @@ if python3 -c 'import playwright' 2>/dev/null; then
     curl -fs "http://127.0.0.1:$TEST_PORT/healthz" >/dev/null && break
     sleep 1
   done
+  curl -fsS "http://127.0.0.1:$TEST_PORT/healthz" >/dev/null || { echo "the port-forward to the web pod does not answer"; exit 1; }
   # From Andorra la Vella to Encamp.
   python3 ci/e2e/app_browser.py "http://127.0.0.1:$TEST_PORT" 42.5063,1.5218 42.5343,1.5801
   # For the App Store (release.yml fetches them from the green build of main).
@@ -145,6 +152,10 @@ if python3 -c 'import playwright' 2>/dev/null; then
     python3 ci/e2e/screenshots.py "http://127.0.0.1:$TEST_PORT" 42.5063,1.5218 Encamp
   fi
   kill $PORT_FORWARD_PID 2>/dev/null || true
+elif [ -n "${CI:-}" ]; then
+  # Locally it is a choice; in the workflow a skipped browser test is a green
+  # run that tested no app, and a release without screenshots.
+  echo "no Playwright in CI: the browser test did not run"; exit 1
 else
   echo "skipped: no Playwright (pip install playwright && playwright install chromium)"
 fi

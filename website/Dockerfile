@@ -1,6 +1,7 @@
 # The documentation site: Docusaurus, built once, served by nginx. release.yml
 # builds it with the App Store screenshots copied into static/img/screenshots/
-# first and VERSION set to the release; workflow.yml builds `:main` without.
+# first and VERSION set to the release; workflow.yml builds `:main` with the
+# screenshots of its own run and no version.
 FROM node:26.15.0-alpine AS build
 WORKDIR /site
 COPY package.json package-lock.json ./

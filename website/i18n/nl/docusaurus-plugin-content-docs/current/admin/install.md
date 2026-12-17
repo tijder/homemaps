@@ -60,7 +60,7 @@ de maand). Photon haalt zijn eigen kant-en-klare index op.
 helm test homemaps -n homemaps
 ```
 
-controleert de vier proxy-paden. Open daarna `https://maps.example.org`.
+controleert de proxy-paden, ook dat van de verkeerslaag. Open daarna `https://maps.example.org`.
 
 ## De apps koppelen
 

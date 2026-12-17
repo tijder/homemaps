@@ -20,6 +20,19 @@ from playwright.async_api import async_playwright
 
 OUT = Path(__file__).parent / "output"
 
+# What the app must have fetched from its own origin by the time it has
+# planned and driven: one path per backend behind the web pod's nginx. The
+# route alone says nothing about the map or the traffic layer; a proxy path
+# that is broken leaves the app running with an empty map or without jams.
+BACKENDS = {
+    "the TileJSON": "/tiles/data/v3.json",
+    "the map style": "/tiles/styles/",
+    "the route": "/valhalla/route",
+    "the traffic layer": "/traffic",
+    "the speed cameras": "/enforcement",
+    "the speed limits by time of day": "/conditional-speeds",
+}
+
 
 async def state(page):
     text = await page.evaluate("() => window.homemaps || null")
@@ -27,6 +40,7 @@ async def state(page):
 
 
 async def wait(page, description, condition, seconds=60):
+    current = {}
     for _ in range(seconds * 2):
         current = await state(page)
         if condition(current):
@@ -49,6 +63,15 @@ async def main(base: str, start: str, destination: str) -> None:
         page.on("pageerror", lambda error: errors.append(f"{error}\n{error.stack or ''}"))
         console = []
         page.on("console", lambda message: console.append(f"[{message.type}] {message.text}"))
+        # path -> the statuses it was answered with.
+        answers: dict[str, list[int]] = {}
+
+        def answered(response):
+            if response.url.startswith(base):
+                path = response.url[len(base) :].split("?")[0]
+                answers.setdefault(path, []).append(response.status)
+
+        page.on("response", answered)
         try:
             await page.goto(f"{base}/?simulate={start}&speed=25&to={destination}")
             await wait(page, "location on", lambda s: s.get("location") == "enabled")
@@ -75,6 +98,18 @@ async def main(base: str, start: str, destination: str) -> None:
             await wait(page, "stopped", lambda s: not s.get("navigating"))
             if errors:
                 raise AssertionError(f"errors in the page: {errors}")
+            for what, prefix in BACKENDS.items():
+                statuses = [
+                    status
+                    for path, seen in answers.items()
+                    if path == prefix or (prefix.endswith("/") and path.startswith(prefix))
+                    for status in seen
+                ]
+                if 200 not in statuses:
+                    raise AssertionError(
+                        f"{what} ({prefix}) was not fetched with a 200: {statuses or 'never asked for'}"
+                    )
+            print(f"  ok: fetched {', '.join(BACKENDS)}")
         except (AssertionError, PlaywrightTimeout):
             await page.screenshot(path=OUT / "error.png")
             (OUT / "console.txt").write_text("\n".join(console))
